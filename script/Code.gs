@@ -1,0 +1,302 @@
+// hmail as a Google Script. Your mail and contacts stay in your own Google account: this runs inside it,
+// keeps its tables in a spreadsheet in your Drive, and answers only to someone holding your key.
+var SITE = 'https://scores-patch-points.github.io/hmail/';
+var SHEETS = {
+  Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations'],
+  Traces: ['email', 'kind', 'at'],
+  Threads: ['thread', 'email', 'mine', 'theirs']
+};
+var BUDGET = 25000; // a request from the website stays short; the next one carries on
+
+/** Run this once from the editor, then deploy as a web app. */
+function setup() {
+  var p = PropertiesService.getScriptProperties();
+  if (!p.getProperty('KEY')) p.setProperty('KEY', secret_());
+  if (!p.getProperty('TIMER_KEY')) p.setProperty('TIMER_KEY', secret_());
+  var book = book_();
+  console.log('Your data: ' + book.getUrl());
+  console.log('Your key (keep it private): ' + p.getProperty('KEY'));
+  console.log('Timer key (can only start a run): ' + p.getProperty('TIMER_KEY'));
+  var url = ScriptApp.getService().getUrl();
+  if (url && /\/exec$/.test(url)) console.log('Open hmail: ' + SITE + '#connect=' + encodeURIComponent(url) + '&key=' + p.getProperty('KEY'));
+}
+function secret_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''); }
+
+function doGet() { return out_({ ok: true, hmail: true }); }
+function doPost(e) {
+  var p = PropertiesService.getScriptProperties(), ask;
+  try { ask = JSON.parse(e.postData.contents); } catch (err) { return out_({ status: 400, error: 'Bad request' }); }
+  var path = String(ask.path || ''), name = path.split('?')[0];
+  // The timer's key starts a run and is told nothing but that it did.
+  if (name === 'tick' && ask.key && ask.key === p.getProperty('TIMER_KEY')) { locked_(function () { sync_(BUDGET); }); return out_({ ok: true }); }
+  if (!ask.key || ask.key !== p.getProperty('KEY')) return out_({ status: 401, error: 'That key was not accepted.' });
+  try {
+    var query = {};
+    (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
+    var writes = ['history', 'google', 'import', 'list', 'block'].indexOf(name) >= 0;
+    var run = function () { return route_(name, query, ask.body || {}); };
+    return out_(writes ? locked_(run) : run());
+  } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
+}
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function locked_(f) { var lock = LockService.getScriptLock(); lock.waitLock(30000); try { return f(); } finally { lock.releaseLock(); } }
+
+function route_(name, query, body) {
+  if (name === 'state') return state_();
+  if (name === 'contacts') return contacts_();
+  if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
+  if (name === 'mail') return message_(String(query.uid || ''));
+  if (name === 'history') return sync_(BUDGET);
+  if (name === 'google') return google_();
+  if (name === 'import') return import_(String(body.text || ''));
+  if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
+  if (name === 'block') return block_(String(body.emails || ''));
+  if (name === 'logout' || name === 'allowance') return { ok: true };
+  return { status: 404, error: 'Not available in the Google Script version yet.' };
+}
+
+// ---- the spreadsheet ----
+function book_() {
+  var p = PropertiesService.getScriptProperties(), id = p.getProperty('BOOK');
+  if (id) return SpreadsheetApp.openById(id);
+  var book = SpreadsheetApp.create('hmail data');
+  p.setProperty('BOOK', book.getId());
+  Object.keys(SHEETS).forEach(function (n) { book.insertSheet(n).getRange(1, 1, 1, SHEETS[n].length).setValues([SHEETS[n]]); });
+  var first = book.getSheetByName('Sheet1');
+  if (first) book.deleteSheet(first);
+  return book;
+}
+function read_(name) {
+  var rows = book_().getSheetByName(name).getDataRange().getValues(), head = SHEETS[name];
+  return rows.slice(1).map(function (r) { var o = {}; head.forEach(function (h, i) { o[h] = String(r[i] === undefined || r[i] === null ? '' : r[i]); }); return o; });
+}
+// A cell that begins like a formula is kept as plain words.
+function safe_(v) { var s = String(v === undefined || v === null ? '' : v); return /^[=+\-@]/.test(s) ? "'" + s : s; }
+function write_(name, list) {
+  var sheet = book_().getSheetByName(name), head = SHEETS[name], old = sheet.getLastRow();
+  var rows = list.map(function (o) { return head.map(function (h) { return safe_(o[h]); }); });
+  if (rows.length) sheet.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
+  if (old > rows.length + 1) sheet.getRange(rows.length + 2, 1, old - rows.length - 1, head.length).clearContent();
+}
+
+// ---- reading mail ----
+function addresses_(s) { return (String(s || '').match(/[^\s<>,;:"'()]+@[^\s<>,;:"'()]+/g) || []).map(function (a) { return a.toLowerCase().replace(/\.+$/, ''); }); }
+function bounces_(message) {
+  var out = {}, m, re = /Final-Recipient:\s*rfc822;\s*(\S+)[\s\S]{0,400}?Status:\s*([45]\.\d+\.\d+)/gi;
+  while ((m = re.exec(message))) out[m[1].toLowerCase().replace(/[<>]/g, '')] = m[2];
+  addresses_((message.match(/^X-Failed-Recipients:(.*)$/im) || [])[1]).forEach(function (a) { if (!out[a]) out[a] = (message.match(/\b[45]\.\d\.\d+\b/) || ['5.0.0'])[0]; });
+  return Object.keys(out).map(function (a) { return [a, out[a].indexOf('5.7') === 0 ? 'blocked' : out[a].charAt(0) === '5' ? 'bounce' : 'soft']; });
+}
+function me_() { return Session.getEffectiveUser().getEmail().toLowerCase(); }
+
+function note_(traces, threads, thread, message, me) {
+  var at = message.getDate().toISOString(), from = addresses_(message.getFrom()).pop();
+  if (!from) return;
+  if (from === me) {
+    addresses_(message.getTo() + ',' + message.getCc()).forEach(function (to) { if (to !== me) latest_(threads, thread, to, 'mine', at); });
+    return;
+  }
+  if (/^(mailer-daemon|postmaster)@/.test(from)) {
+    bounces_(message.getRawContent().slice(0, 30000)).forEach(function (b) { newer_(traces, b[0], b[1], at); });
+    return;
+  }
+  var auto = message.getHeader('Auto-Submitted');
+  if (auto && !/^no/i.test(auto)) return newer_(traces, from, 'auto', at);
+  newer_(traces, from, 'reply', at);
+  latest_(threads, thread, from, 'theirs', at);
+}
+function newer_(traces, email, kind, at) { var k = email + ' ' + kind; if (!traces[k] || traces[k].at < at) traces[k] = { email: email, kind: kind, at: at }; }
+function latest_(threads, thread, email, side, at) {
+  var k = thread + ' ' + email, row = threads[k] || (threads[k] = { thread: thread, email: email, mine: '', theirs: '' });
+  if (row[side] < at) row[side] = at;
+}
+
+/** Works back through everything once; after that only what is new. Reading a message twice changes nothing. */
+function sync_(budget) {
+  var p = PropertiesService.getScriptProperties(), started = Date.now(), me = me_();
+  var mark = JSON.parse(p.getProperty('SYNC') || '{"offset":0,"done":false,"since":0,"began":0}');
+  var traces = {}, threads = {}, more = false, read = 0;
+  read_('Traces').forEach(function (r) { traces[r.email + ' ' + r.kind] = r; });
+  read_('Threads').forEach(function (r) { threads[r.thread + ' ' + r.email] = r; });
+  try {
+    if (!mark.began) mark.began = Math.floor(Date.now() / 1000);
+    var query = mark.done ? '-in:chats after:' + (mark.since - 3600) : '-in:chats';
+    var offset = mark.offset;
+    for (;;) {
+      var found = GmailApp.search(query, offset, 50);
+      var all = found.length ? GmailApp.getMessagesForThreads(found) : [];
+      all.forEach(function (messages, i) {
+        var id = found[i].getId();
+        messages.forEach(function (m) { if (!m.isDraft()) { note_(traces, threads, id, m, me); read++; } });
+      });
+      offset += found.length;
+      if (found.length < 50) { mark = { offset: 0, done: true, since: mark.began, began: 0 }; break; }
+      if (Date.now() - started > budget) { mark.offset = offset; more = true; break; }
+    }
+  } catch (err) {
+    p.setProperty('SYNC_ERROR', String(err.message || err));
+    return { ok: false, error: String(err.message || err) };
+  }
+  if (read) {
+    write_('Traces', values_(traces));
+    write_('Threads', values_(threads));
+    sort_(traces, threads);
+  }
+  p.setProperty('SYNC', JSON.stringify(mark));
+  p.setProperty('SYNC_AT', new Date().toISOString());
+  p.setProperty('SYNC_MORE', more ? '1' : '');
+  p.deleteProperty('SYNC_ERROR');
+  return { ok: true, more: more };
+}
+function values_(o) { return Object.keys(o).map(function (k) { return o[k]; }); }
+
+// ---- sorting people ----
+function lists_(c) { return String(c.lists || '').split(';').map(function (s) { return s.trim(); }).filter(String); }
+function measures_(threads) {
+  var out = {}, recent = new Date(Date.now() - 30 * 864e5).toISOString();
+  values_(threads).forEach(function (t) {
+    var m = out[t.email] || (out[t.email] = { talks: 0, heard: '', mine: '' });
+    if (t.mine && t.theirs) m.talks++;
+    if (t.theirs > m.heard) m.heard = t.theirs;
+    if (t.mine > m.mine) m.mine = t.mine;
+  });
+  Object.keys(out).forEach(function (e) { out[e].waiting = out[e].heard > out[e].mine && out[e].heard >= recent; });
+  return out;
+}
+function sort_(traces, threads) {
+  var people = read_('Contacts'), rows = values_(traces), measured = measures_(threads);
+  var found = judge(rows, people.map(function (c) { return c.email; }), Date.now());
+  var active = new Date(Date.now() - 1095 * 864e5).toISOString();
+  people.forEach(function (c) {
+    var e = c.email.toLowerCase(), h = found.get(c.email), m = measured[e] || { talks: 0, heard: '' };
+    var lists = {};
+    lists_(c).forEach(function (l) { lists[l] = true; });
+    if (h.state === 'Bouncy') { delete lists.Clients; delete lists.Unconfirmed; lists.Bouncy = true; }
+    else {
+      if (lists.Bouncy && c.type === 'Client') lists.Clients = true;
+      delete lists.Bouncy;
+      if (lists.Unconfirmed && h.state === 'Confirmed') { delete lists.Unconfirmed; lists.Clients = true; if (!c.type) c.type = 'Client'; }
+    }
+    delete lists['Active clients']; delete lists.Marketing;
+    if (lists.Clients) lists[traces[e + ' reply'] && traces[e + ' reply'].at >= active ? 'Active clients' : 'Marketing'] = true;
+    c.lists = Object.keys(lists).join(';');
+    c.health = h.state; c['last heard'] = m.heard.slice(0, 10); c.conversations = String(m.talks);
+  });
+  write_('Contacts', people);
+}
+
+// ---- what the website asks for ----
+function state_() {
+  var p = PropertiesService.getScriptProperties();
+  return { status: 200, script: true, sender: me_(), fromName: me_(), cap: 0, today: 0, checked: false, campaigns: [], review: null, brand: null, template: null, highlevel: null,
+    sheet: book_().getUrl(), blocked: read_('Contacts').filter(function (c) { return c.blocked; }).map(function (c) { return c.email; }).sort() };
+}
+function contacts_() {
+  var p = PropertiesService.getScriptProperties(), traces = {}, threads = {};
+  read_('Traces').forEach(function (r) { traces[r.email + ' ' + r.kind] = r; });
+  read_('Threads').forEach(function (r) { threads[r.thread + ' ' + r.email] = r; });
+  var people = read_('Contacts'), measured = measures_(threads);
+  var found = judge(values_(traces), people.map(function (c) { return c.email; }), Date.now());
+  return {
+    history: p.getProperty('SYNC_AT') ? { at: p.getProperty('SYNC_AT'), more: !!p.getProperty('SYNC_MORE') } : null,
+    historyError: p.getProperty('SYNC_ERROR'), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
+    contacts: people.map(function (c) {
+      var h = found.get(c.email), m = measured[c.email.toLowerCase()] || { talks: 0, heard: '', waiting: false };
+      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting };
+    })
+  };
+}
+function person_(email, before) {
+  if (!/^[^\s"\\(){}<>]+@[^\s"\\(){}<>]+$/.test(email)) return { error: 'That is not an address.' };
+  var me = me_(), all = [];
+  var threads = GmailApp.search('from:' + email + ' OR to:' + email + ' OR cc:' + email, before, 20);
+  (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages) {
+    messages.forEach(function (m) {
+      if (m.isDraft() || (addresses_(m.getFrom() + ',' + m.getTo() + ',' + m.getCc()).indexOf(email) < 0)) return;
+      all.push({ uid: m.getId(), at: m.getDate().toISOString(), from: m.getFrom(), to: m.getTo(), subject: m.getSubject() || '(no subject)', out: addresses_(m.getFrom()).indexOf(me) >= 0 });
+    });
+  });
+  all.sort(function (a, b) { return b.at.localeCompare(a.at); });
+  var book = contacts_(), c = book.contacts.filter(function (x) { return x.email.toLowerCase() === email; })[0];
+  return { email: email, contact: c ? { email: c.email, name: c.name, type: c.type, lists: c.lists } : null, state: c && c.health, why: c && c.why,
+    talks: c ? c.talks : 0, heard: c ? c.heard : '', waiting: c ? c.waiting : false, sends: [], mail: all, total: all.length,
+    // "before" is how many conversations have been shown; the website passes back the last one's number.
+    more: threads.length === 20, next: before + threads.length };
+}
+function message_(id) {
+  var m = GmailApp.getMessageById(id);
+  if (!m) return { error: 'That message is gone.' };
+  return { text: m.getPlainBody().slice(0, 40000), files: m.getAttachments({ includeInlineImages: false }).map(function (a) { return a.getName(); }) };
+}
+
+// ---- contacts in ----
+function key_(email) {
+  var at = email.trim().toLowerCase().split('@');
+  return at[1] === 'gmail.com' || at[1] === 'googlemail.com' ? at[0].split('+')[0].replace(/\./g, '') + '@gmail.com' : at[0] + '@' + at[1];
+}
+function merge_(incoming) {
+  var people = read_('Contacts'), byKey = {}, added = 0;
+  people.forEach(function (c) { byKey[key_(c.email)] = c; });
+  incoming.forEach(function (n) {
+    var k = key_(n.email), c = byKey[k];
+    if (!c) { c = byKey[k] = { email: n.email.toLowerCase(), name: '', type: '', lists: 'All', blocked: '' }; people.push(c); added++; }
+    if (n.name) c.name = n.name;
+    if (n.type) c.type = n.type;
+    if (n.blocked) c.blocked = 'yes';
+    if (n.lists) { var all = {}; lists_(c).concat(lists_(n)).forEach(function (l) { all[l] = true; }); c.lists = Object.keys(all).join(';'); }
+  });
+  write_('Contacts', people);
+  return { ok: true, found: incoming.length, added: added };
+}
+/** A file with an Email column (and Name, Type, Lists, Blocked), or just addresses. */
+function import_(text) {
+  var rows = Utilities.parseCsv(text.replace(/^\ufeff/, '')), head = (rows[0] || []).map(function (h) { return h.trim().toLowerCase(); });
+  if (head.indexOf('email') < 0) return merge_(addresses_(text).map(function (e) { return { email: e }; }));
+  var col = function (r, n) { var i = head.indexOf(n); return i < 0 ? '' : String(r[i] || '').trim(); };
+  var body = rows.slice(1).filter(function (r) { return /@/.test(col(r, 'email')); });
+  // History from elsewhere (another mailbox, an earlier tool): when they last wrote, when mail to them bounced.
+  var traces = {}, any = false;
+  read_('Traces').forEach(function (t) { traces[t.email + ' ' + t.kind] = t; });
+  body.forEach(function (r) {
+    [['wrote', 'reply'], ['bounced', 'bounce']].forEach(function (k) {
+      if (col(r, k[0])) { newer_(traces, col(r, 'email').toLowerCase(), k[1], col(r, k[0])); any = true; }
+    });
+  });
+  if (any) write_('Traces', values_(traces));
+  var out = merge_(body.map(function (r) { return { email: col(r, 'email'), name: col(r, 'name'), type: col(r, 'type'), lists: col(r, 'lists'), blocked: col(r, 'blocked') }; }));
+  if (any) { var threads = {}; read_('Threads').forEach(function (t) { threads[t.thread + ' ' + t.email] = t; }); sort_(traces, threads); }
+  return out;
+}
+/** Everyone in this account's Google Contacts. */
+function google_() {
+  var people = [], token = '';
+  do {
+    var page = People.People.Connections.list('people/me', { personFields: 'names,emailAddresses', pageSize: 1000, pageToken: token });
+    (page.connections || []).forEach(function (c) {
+      var name = c.names && c.names[0] ? c.names[0].displayName : '';
+      (c.emailAddresses || []).forEach(function (e) { if (/@/.test(e.value || '')) people.push({ email: e.value, name: name }); });
+    });
+    token = page.nextPageToken;
+  } while (token);
+  var out = merge_(people);
+  PropertiesService.getScriptProperties().setProperty('GOOGLE_AT', new Date().toISOString());
+  return out;
+}
+function list_(name, emails, remove) {
+  if (!name || /[;\n]/.test(name)) return { error: 'Give the list a plain name.' };
+  var want = {}, people = read_('Contacts');
+  emails.forEach(function (e) { want[String(e).toLowerCase()] = true; });
+  people.forEach(function (c) {
+    if (!want[c.email.toLowerCase()]) return;
+    var lists = lists_(c).filter(function (l) { return l !== name; });
+    if (!remove) lists.push(name);
+    c.lists = lists.join(';');
+  });
+  write_('Contacts', people);
+  return { ok: true };
+}
+function block_(text) {
+  var found = addresses_(text);
+  if (found.length) merge_(found.map(function (e) { return { email: e, blocked: 'yes' }; }));
+  return { ok: true };
+}

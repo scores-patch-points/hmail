@@ -111,8 +111,14 @@ const button = (name, label, onclick, cls = "") => el("button", { type: "button"
 // Served by the mailer itself, the server is this address; served from GitHub, the person types theirs.
 const hosted = !!window.MAILER_PAGE; // set in the copy the mailer serves; false on the public site
 let server = hosted ? "" : localStorage.getItem("server") || "";
+// A Google Script of your own: the key travels in the request, as plain text so the browser sends it straight.
+const isScript = () => /^https:\/\/script\.google\.com\/.+\/exec$/.test(server);
 async function api(path, body) {
   const token = localStorage.getItem("token:" + server);
+  if (isScript()) {
+    const r = await fetch(server, { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key: token, path, body }), credentials: "omit" });
+    return { status: 200, ...(await r.json()) };
+  }
   const headers = { ...(body && { "content-type": "application/json" }), ...(token && { authorization: "Bearer " + token }) };
   const r = await fetch(server + "/api/" + path, { method: body ? "POST" : "GET", headers, body: body && JSON.stringify(body), credentials: "omit" });
   const out = { status: r.status, ...(await r.json()) };
@@ -175,6 +181,11 @@ const PIPE = window.PIPE || "wss://pipe.hyphae.social/";
 const helper = async (path, body) => (await fetch(HELPER + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) })).json();
 
 // The website's first screen: sign in with email and app password. The mailer is found by email.
+function connectCard() {
+  const url = el("input", { type: "url", placeholder: "https://script.google.com/macros/s/…/exec", "aria-label": "Script address" }), key = el("input", { type: "password", placeholder: "Your key", "aria-label": "Your key", autocomplete: "off" }), out = el("p", { class: "mute", role: "alert" });
+  return el("div", { class: "card" }, el("h2", {}, icon("google-logo"), " Use my Google Script"), url, key,
+    el("div", { class: "row" }, button("plugs-connected", "Connect", () => { connect(url.value, key.value); if (!isScript()) return (out.textContent = "That address should end in /exec."); view = "contacts"; load(); }, "primary")), out);
+}
 function start(message) {
   clearTimeout(timer);
   const known = localStorage.getItem("email") || "";
@@ -237,7 +248,7 @@ function start(message) {
   make.hidden = true;
   // The button shows only while the pipe it needs is answering.
   fetch(PIPE.replace(/^ws/, "http") + "health").then((r) => { make.hidden = !r.ok; }).catch(() => {});
-  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), signIn, make);
+  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), connectCard(), signIn, make);
 }
 
 function claimStep(made) {
@@ -263,7 +274,7 @@ function readAddress() {
 // The bar says where you can go; the trail under it says where you are.
 function topbar() {
   const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
-  const tab = (to, name, label) => el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
+  const tab = (to, name, label) => isScript() && to !== "contacts" ? "" : el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
   return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, icon("envelope-simple"), "hmail"),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
@@ -380,17 +391,17 @@ async function person() {
     return { at: m.at, node: el("div", {}, head, body) };
   };
   const campaigns = d.sends.map((x) => ({ at: x.at, node: row(x.at, "You", x.subject, "Sent from hmail · " + (x.status === "sent" ? (x.clicks ? "clicked" : x.opens ? "opened" : "not opened yet") : x.status), () => go("message", { id: x.campaign })) }));
-  let items = [...campaigns, ...d.mail.map(letter)], last = d.mail.at(-1)?.uid, more = d.more;
+  let items = [...campaigns, ...d.mail.map(letter)], last = d.mail.at(-1)?.uid, nextThread = d.next, more = d.more;
   const show = () => {
     list.replaceChildren(...(items.length ? items.sort((x, y) => y.at.localeCompare(x.at)).map((i) => i.node) : [el("p", { class: "mute" }, "No mail with this address.")]));
     older.replaceChildren(more ? button("clock-counter-clockwise", "Show older", async () => {
-      const r = await api("person?email=" + encodeURIComponent(who) + "&before=" + last);
+      const r = await api("person?email=" + encodeURIComponent(who) + "&before=" + (isScript() ? nextThread : last));
       if (r.error) return older.replaceChildren(el("span", {}, r.error));
-      items = [...items, ...r.mail.map(letter)]; last = r.mail.at(-1)?.uid; more = r.more; show();
+      items = [...items, ...r.mail.map(letter)]; last = r.mail.at(-1)?.uid; nextThread = r.next; more = r.more; show();
     }) : "");
   };
   page([back, [name]],
-    el("header", {}, el("h1", {}, icon("user"), name), button("paper-plane-tilt", "Write to them", () => { draft.lists = new Set(); draft.to = who; view = "new"; load(); }, "primary")),
+    el("header", {}, el("h1", {}, icon("user"), name), isScript() ? "" : button("paper-plane-tilt", "Write to them", () => { draft.lists = new Set(); draft.to = who; view = "new"; load(); }, "primary")),
     el("p", { class: "row mute" }, who, d.state ? el("span", { class: "tag", title: d.why }, d.state) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
       ...(c.lists || "").split("\n").filter((l) => l && l !== "All").map((l) => el("span", { class: "tag" }, l))),
     el("div", { class: "row figures" }, ...[["Last heard from", shortDay(d.heard) || "Never"], ["Conversations", String(d.talks || 0)], ["Next move", d.waiting ? "Yours" : d.heard ? "Nothing waiting" : "-"]]
@@ -474,7 +485,7 @@ function contacts(d, s) {
       bar.className = "selbar";
       return bar.replaceChildren(el("span", { class: "mute" }, found.length + (found.length === 1 ? " person" : " people")), el("span", { class: "spacer" }),
         filter.org ? button("x", filter.org, () => narrow({ org: "" }), "chip") : "",
-        filter.list ? button("paper-plane-tilt", "Email " + filter.list, () => email("", [filter.list]), "primary") : "");
+        filter.list && !isScript() ? button("paper-plane-tilt", "Email " + filter.list, () => email("", [filter.list]), "primary") : "");
     }
     const which = el("select", { "aria-label": "Add to list" }, el("option", { value: "" }, "Add to list…"), ...[...lists.keys()].map((l) => el("option", { value: l }, l)), el("option", { value: "+" }, "New list…"));
     const name = el("input", { placeholder: "New list name, then Enter", "aria-label": "New list name", hidden: "" });
@@ -485,7 +496,7 @@ function contacts(d, s) {
       picked.size < found.length ? button("checks", "Select all " + found.length, () => { found.forEach((c) => picked.add(c.email)); show(); }, "chip") : "",
       el("span", { class: "spacer" }), which, name,
       filter.list ? button("minus-circle", "Remove from " + filter.list, () => change(filter.list, [...picked], true)) : "",
-      button("paper-plane-tilt", "Email them", () => email([...picked].join(", "), []), "primary"),
+      isScript() ? "" : button("paper-plane-tilt", "Email them", () => email([...picked].join(", "), []), "primary"),
       button("x", "Clear", () => { picked.clear(); show(); }));
   };
   const person = (c) => {
@@ -532,7 +543,7 @@ function contacts(d, s) {
     while (r.ok && r.more) { added += r.added; await new Promise((done) => setTimeout(done, 1000)); r = await api("highlevel", {}); }
     say(r.ok ? "HighLevel: " + (added + r.added) + " new people." : r.error);
   };
-  adding.append(el("h3", {}, "HighLevel"), ...(s.highlevel ? [
+  if (!isScript()) adding.append(el("h3", {}, "HighLevel"), ...(s.highlevel ? [
     el("p", { class: "mute" }, "Connected. Contacts are copied in from HighLevel; nothing is written back to it."),
     el("div", { class: "row" }, button("arrows-clockwise", "Copy contacts now", () => pull()), button("plugs", "Disconnect", async () => { await api("highlevel", { disconnect: true }); load(); }, "plain"))] : [
     el("p", { class: "mute" }, "In HighLevel, open Settings, Private Integrations, create one that may read contacts, and paste its token and your location ID here."),
@@ -731,7 +742,7 @@ async function load() {
   if (!hosted && !server) return start();
   let s;
   try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
-  if (s.status === 401) return hosted ? login(s.sender) : start();
+  if (s.status === 401) return hosted ? login(s.sender) : start(isScript() ? "That key was not accepted." : undefined);
   if (s.status === 503) return page([["Unavailable"]], el("div", { class: "card" }, s.error));
   // Once each time the app opens, without holding up the screen.
   if (!checked) {
@@ -743,6 +754,7 @@ async function load() {
   sender = s.sender;
   if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
   app.classList.toggle("wide", view === "contacts" || view === "new");
+  if (isScript() && view !== "person") view = "contacts";
   if (view === "new") return compose(s);
   if (view === "brand") return branding(s);
   if (view === "outbox") return outbox(s);
@@ -754,6 +766,13 @@ async function load() {
   timer = setTimeout(() => { if (!document.activeElement.matches("textarea, input")) load(); }, 15000);
 }
 window.addEventListener("popstate", () => { readAddress(); load(); });
+// A connect link carries the script's address and key after the #, which no server is ever sent.
+function connect(url, key) { server = url.trim(); localStorage.setItem("server", server); localStorage.setItem("token:" + server, key.trim()); }
+if (!hosted && location.hash.startsWith("#connect=")) {
+  const q = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", location.pathname);
+  if (q.get("connect") && q.get("key") && confirm("Connect hmail to this script?\n" + q.get("connect"))) connect(q.get("connect"), q.get("key"));
+}
 readAddress();
 load();
 </script></body></html>

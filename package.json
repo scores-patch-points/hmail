@@ -1,1 +1,1 @@
-{ "private": true, "type": "module", "scripts": { "build": "python3 build.py", "test": "node test/app.mjs && node test/helper.mjs" } }
+{ "private": true, "type": "module", "scripts": { "build": "python3 build.py", "test": "node test/app.mjs && node test/helper.mjs && node test/script.mjs" } }

@@ -1,0 +1,65 @@
+// The Google Script against stand-ins for Google's services.
+import vm from "node:vm";
+import fs from "node:fs";
+import assert from "node:assert/strict";
+const here = (p) => new URL("../" + p, import.meta.url);
+
+const books = {}, props = {};
+const sheet = () => { let rows = []; return {
+  getLastRow: () => rows.length,
+  getDataRange: () => ({ getValues: () => (rows.length ? rows.map((r) => [...r]) : [[""]]) }),
+  getRange: (r, c, h, w) => ({ setNumberFormat() { return this; },
+    setValues(v) { v.forEach((row, i) => (rows[r - 1 + i] = row.map((x) => String(x).replace(/^'/, "")))); },
+    clearContent() { rows.splice(r - 1, h); } }) }; };
+const book = () => { const sheets = { Sheet1: sheet() }; return { getId: () => "b1", getUrl: () => "https://sheet.test", insertSheet: (n) => (sheets[n] = sheet()), getSheetByName: (n) => sheets[n], deleteSheet: () => delete sheets.Sheet1 }; };
+const msg = (id, from, to, date, extra = {}) => ({ getId: () => id, getFrom: () => from, getTo: () => to, getCc: () => "", getDate: () => new Date(date), isDraft: () => false,
+  getHeader: (h) => extra[h] || "", getRawContent: () => extra.raw || "", getSubject: () => "Ride " + id, getPlainBody: () => "words of " + id, getAttachments: () => [] });
+const ME = "me@example.org";
+const threads = [
+  { id: "t1", messages: [msg("m1", ME, "ann@agency.gov", "2026-11-01"), msg("m2", "Ann <ann@agency.gov>", ME, "2026-12-20")] },
+  { id: "t2", messages: [msg("m3", "mailer-daemon@googlemail.com", ME, "2026-12-01", { raw: "Final-Recipient: rfc822; gone@agency.gov\r\nStatus: 5.1.1\r\n" })] },
+  { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
+].map((t) => ({ ...t, getId: () => t.id }));
+let searches = [];
+const g = {
+  console: { log() {} },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = String(v)), deleteProperty: (k) => delete props[k] }) },
+  SpreadsheetApp: { create: () => (books.b1 = book()), openById: () => books.b1 },
+  Utilities: { getUuid: () => crypto.randomUUID(), parseCsv: (t) => t.trim().split(/\r?\n/).map((l) => l.split(",")) },
+  ScriptApp: { getService: () => ({ getUrl: () => "https://script.google.com/macros/s/x/exec" }) },
+  Session: { getEffectiveUser: () => ({ getEmail: () => ME }) },
+  LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+  ContentService: { MimeType: {}, createTextOutput: (s) => ({ s, setMimeType() { return this; } }) },
+  GmailApp: {
+    search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
+    getMessagesForThreads: (list) => list.map((t) => t.messages),
+    getMessageById: (id) => threads.flatMap((t) => t.messages).find((m) => m.getId() === id),
+  },
+  People: { People: { Connections: { list: () => ({ connections: [{ names: [{ displayName: "=Ann" }], emailAddresses: [{ value: "Ann@agency.gov" }] }] }) } } },
+};
+vm.createContext(g);
+for (const f of ["script/health.gs", "script/Code.gs"]) vm.runInContext(fs.readFileSync(here(f), "utf8"), g, { filename: f });
+g.setup();
+const ask = (path, body, key = props.KEY) => JSON.parse(g.doPost({ postData: { contents: JSON.stringify({ key, path, body }) } }).s);
+
+assert.equal(ask("contacts", undefined, "wrong").status, 401);
+assert.equal(ask("contacts", undefined, props.TIMER_KEY).status, 401, "the timer key reads nothing");
+assert.deepEqual(ask("import", { text: "Email,Name,Type,Lists,Blocked\nann@agency.gov,,Client,Unconfirmed,\ngone@agency.gov,Gone,Client,Clients,\nbob@agency.gov,Bob,Client,Clients,\nstop@x.org,,,,yes" }).added, 4);
+assert.deepEqual(ask("tick", undefined, props.TIMER_KEY), { ok: true });
+let people = Object.fromEntries(ask("contacts").contacts.map((c) => [c.email, c]));
+assert.equal(people["ann@agency.gov"].health, "Confirmed");
+assert.deepEqual(people["ann@agency.gov"].lists.split("\n").sort(), ["Active clients", "All", "Clients"]);
+assert.deepEqual([people["ann@agency.gov"].talks, people["ann@agency.gov"].waiting], [1, true]);
+assert.deepEqual(people["gone@agency.gov"].lists.split("\n").sort(), ["All", "Bouncy"]);
+assert.deepEqual(people["bob@agency.gov"].lists.split("\n").sort(), ["All", "Clients", "Marketing"]);
+assert.equal(people["stop@x.org"].blocked, true);
+// a second look asks only for what is new and changes nothing
+searches = []; assert.equal(ask("history", {}).ok, true); assert(searches[0].includes("after:"));
+assert.equal(ask("contacts").contacts.find((c) => c.email === "ann@agency.gov").talks, 1);
+assert.equal(ask("google", {}).added, 0);
+assert.equal(ask("contacts").contacts.find((c) => c.email === "ann@agency.gov").name, "=Ann");
+const ann = ask("person?email=Ann%40agency.gov");
+assert.deepEqual([ann.total, ann.mail[0].uid, ann.mail[0].out], [2, "m2", false]);
+assert.equal(ask("mail?uid=m2").text, "words of m2");
+assert.equal(ask("state").script, true);
+console.log("script tests passed");
