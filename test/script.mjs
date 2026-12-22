@@ -62,4 +62,8 @@ const ann = ask("person?email=Ann%40agency.gov");
 assert.deepEqual([ann.total, ann.mail[0].uid, ann.mail[0].out], [2, "m2", false]);
 assert.equal(ask("mail?uid=m2").text, "words of m2");
 assert.equal(ask("state").script, true);
+assert.equal(ask("name", { email: "bob@agency.gov", name: "Robert Lee" }).ok, true);
+assert.equal(ask("contacts").contacts.find((c) => c.email === "bob@agency.gov").name, "Robert Lee");
+{ const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("const SHARED = "), guess = new Function(page.slice(from, page.indexOf("const known = ", from)) + "return guessName;")();
+  assert.deepEqual(["deborah.archer@x.gov", "j.smith2@x.gov", "mary_jo.van-dyke@x.org", "records.unit@x.gov", "jsmith@x.gov", "info@x.org"].map(guess), ["Deborah Archer", "J. Smith", "Mary Jo Van Dyke", "", "", ""]); }
 console.log("script tests passed");

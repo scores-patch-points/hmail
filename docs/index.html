@@ -92,6 +92,7 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 @media(max-width:640px){main{padding:18px 14px 48px}.stats{grid-template-columns:1fr;gap:0}.card{padding:18px}}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
 .name{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:0;color:inherit}.name:hover b{text-decoration:underline}
+.guess{font-style:italic;font-weight:500}
 .figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
@@ -369,6 +370,14 @@ function outbox(s) {
     waiting, el("div", { class: "card" }, sentTable(s.campaigns)));
 }
 const shortDay = (at) => at ? new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+// A name worked out from the address, shown (never saved) until someone types the real one.
+const SHARED = /^(info|admin|office|contact|support|help|sales|billing|accounts?|accounting|invoices?|records?|team|mail|email|hello|news|newsletter|no|reply|noreply|donotreply|purchasing|procurement|hr|jobs|service|services|webmaster|postmaster|openrecords|intake|referrals?|dfcs|dcs|dss|dhs|county|unit|dept|department)$/i;
+function guessName(email) {
+  const parts = String(email).split("@")[0].split("+")[0].split(/[._-]+/).map((w) => w.replace(/\d+/g, "")).filter(Boolean);
+  if (parts.length < 2 || parts.length > 4 || parts.some((w) => SHARED.test(w) || !/^[a-z']+$/i.test(w)) || parts.at(-1).length < 2) return "";
+  return parts.map((w) => (w.length === 1 ? w.toUpperCase() + "." : w[0].toUpperCase() + w.slice(1).toLowerCase())).join(" ");
+}
+const known = (c) => (c.name && !c.name.includes("@") ? c.name : "");
 // Everything between you and one person: what you sent from here, and what is in the mailbox.
 async function person() {
   const who = opened, back = ["Contacts", () => go("contacts")];
@@ -376,7 +385,7 @@ async function person() {
   const d = await api("person?email=" + encodeURIComponent(who));
   if (view !== "person" || opened !== who) return;
   if (d.error) return page([back, [who]], el("div", { class: "card" }, d.error));
-  const c = d.contact || {}, name = c.name || who, list = el("div", { class: "card thread" }), older = el("div", { class: "row pager" });
+  const c = d.contact || {}, guessed = !known(c) && guessName(who), name = known(c) || guessed || who, list = el("div", { class: "card thread" }), older = el("div", { class: "row pager" });
   const row = (at, from, subject, extra, onclick) => el("button", { type: "button", class: "msg", onclick },
     el("span", { class: "tag" + (from === "You" ? " type" : "") }, from), el("b", {}, subject), el("small", { class: "mute" }, extra), el("time", {}, new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })));
   const letter = (m) => {
@@ -402,6 +411,10 @@ async function person() {
   };
   page([back, [name]],
     el("header", {}, el("h1", {}, icon("user"), name), isScript() ? "" : button("paper-plane-tilt", "Write to them", () => { draft.lists = new Set(); draft.to = who; view = "new"; load(); }, "primary")),
+    isScript() ? el("div", { class: "row" }, guessed ? el("span", { class: "mute" }, "Name guessed from the address.") : "", button("pencil-simple", guessed || !known(c) ? "Add their name" : "Change name", async () => {
+      const typed = prompt("Their name", known(c) || guessed || "");
+      if (typed && typed.trim()) { const r = await api("name", { email: who, name: typed.trim() }); if (r.ok) load(); else alert(r.error); }
+    }, "plain")) : "",
     el("p", { class: "row mute" }, who, d.state ? el("span", { class: "tag", title: d.why }, d.state) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
       ...(c.lists || "").split("\n").filter((l) => l && l !== "All").map((l) => el("span", { class: "tag" }, l))),
     el("div", { class: "row figures" }, ...[["Last heard from", shortDay(d.heard) || "Never"], ["Conversations", String(d.talks || 0)], ["Next move", d.waiting ? "Yours" : d.heard ? "Nothing waiting" : "-"]]
@@ -456,9 +469,9 @@ function contacts(d, s) {
   const side = el("nav", { class: "side", "aria-label": "Lists" }), main = el("div", { class: "card people" }), bar = el("div", { class: "selbar" }), results = el("div", {});
   const matching = () => {
     const words = filter.words.toLowerCase().split(/\s+/).filter(Boolean);
-    const by = { heard: (c) => String(9e15 - (Date.parse(c.heard) || 0)).padStart(20, "0"), talks: (c) => String(1e9 - (c.talks || 0)).padStart(12, "0") + c.email, email: (c) => c.email, name: (c) => (c.name || "\uffff") + c.email, org: (c) => orgOf(c) + " " + c.email }[filter.sort || "name"];
+    const by = { heard: (c) => String(9e15 - (Date.parse(c.heard) || 0)).padStart(20, "0"), talks: (c) => String(1e9 - (c.talks || 0)).padStart(12, "0") + c.email, email: (c) => c.email, name: (c) => (known(c) || guessName(c.email) || "\uffff") + c.email, org: (c) => orgOf(c) + " " + c.email }[filter.sort || "name"];
     return d.contacts.filter((c) => (!filter.list || inList(c, filter.list)) && (!filter.type || (c.type || "No type") === filter.type) && (!filter.health || c.health === filter.health) && (!filter.waiting || c.waiting) && (!filter.org || orgOf(c) === filter.org) &&
-      words.every((w) => (c.email + " " + c.name + " " + c.type).toLowerCase().includes(w))).sort((x, y) => by(x).localeCompare(by(y)));
+      words.every((w) => (c.email + " " + (known(c) || guessName(c.email)) + " " + c.type).toLowerCase().includes(w))).sort((x, y) => by(x).localeCompare(by(y)));
   };
   const narrow = (changes) => { Object.assign(filter, changes, { page: 0 }); show(); };
   const email = (to, names) => { draft.lists = new Set(names); draft.to = to; view = "new"; load(); };
@@ -500,12 +513,12 @@ function contacts(d, s) {
       button("x", "Clear", () => { picked.clear(); show(); }));
   };
   const person = (c) => {
-    const who = c.name || c.email.split("@")[0];
+    const guessed = !known(c) && guessName(c.email), who = known(c) || guessed || c.email.split("@")[0];
     let hue = 0; for (const ch of orgOf(c)) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
     return el("tr", { class: picked.has(c.email) ? "picked" : "" },
       el("td", { class: "box" }, tick(picked.has(c.email), (on) => { on ? picked.add(c.email) : picked.delete(c.email); show(); }, "Select " + who)),
       el("td", {}, el("div", { class: "who" }, el("span", { class: "avatar", style: "background:hsl(" + hue + " 55% 91%);color:hsl(" + hue + " 45% 32%)" }, who[0].toUpperCase()),
-        el("button", { type: "button", class: "plain name", title: "All mail with " + who, onclick: () => go("person", { id: c.email }) }, el("b", {}, who), el("small", {}, c.email)))),
+        el("button", { type: "button", class: "plain name", title: "All mail with " + who, onclick: () => go("person", { id: c.email }) }, el("b", guessed ? { class: "guess", title: "Guessed from the address" } : {}, who), el("small", {}, c.email)))),
       el("td", {}, el("button", { type: "button", class: "plain", title: "Show everyone at " + orgOf(c), onclick: () => narrow({ org: orgOf(c) }) }, orgOf(c))),
       el("td", { class: "num" }, shortDay(c.heard) || "-"),
       el("td", { class: "num", title: "Conversations you both wrote in" }, c.talks ? String(c.talks) : "-"),
