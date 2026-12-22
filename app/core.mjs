@@ -1,4 +1,6 @@
-import { sentLastDay } from "./imap.mjs";
+import { sentLastDay, readHistory, saveSegment, readSegments } from "./imap.mjs";
+import { segment, traceEntries } from "./history.mjs";
+import { judge } from "./health.mjs";
 import { smtpSession, buildMessage, Rejected } from "./smtp.mjs";
 import { PAGE } from "./page.mjs";
 
@@ -89,6 +91,73 @@ const allowance = async (env) => {
   const paused = !!hit && Date.now() - Date.parse(hit) < 36e5;
   return { cap, today, left: paused ? 0 : Math.max(0, cap - today), paused, checked: JSON.parse((await get(env, "gmail_sent")) || "null")?.at || null, problem: await get(env, "gmail_error") };
 };
+
+async function health(env) {
+  const rows = (await q(env, `SELECT email, kind, at, n FROM traces UNION ALL
+    SELECT lower(s.email), e.type, e.at, 1 FROM events e JOIN sends s ON s.id = e.id WHERE e.type IN ('open', 'click')`).all()).results;
+  const people = (await q(env, "SELECT key, email, type FROM contacts").all()).results;
+  const found = judge(rows, people.map((p) => p.email));
+  return { found, people };
+}
+// Nobody has to sort anything: dead addresses go to Bouncy, and an unconfirmed one that answers joins the clients.
+async function sortOut(env) {
+  const { found, people } = await health(env);
+  const bouncy = JSON.stringify(people.filter((p) => found.get(p.email).state === "Bouncy").map((p) => p.key));
+  const alive = JSON.stringify(people.filter((p) => found.get(p.email).state === "Confirmed").map((p) => p.key));
+  const these = "key IN (SELECT value FROM json_each(?))";
+  await env.DB.batch([
+    q(env, `DELETE FROM members WHERE list IN ('Clients', 'Unconfirmed') AND ${these}`, bouncy),
+    q(env, "INSERT OR IGNORE INTO members (list, key) SELECT 'Bouncy', value FROM json_each(?)", bouncy),
+    q(env, "INSERT OR IGNORE INTO members (list, key) SELECT 'Clients', key FROM contacts WHERE type = 'Client' AND key IN (SELECT key FROM members WHERE list = 'Bouncy') AND key NOT IN (SELECT value FROM json_each(?))", bouncy),
+    q(env, "DELETE FROM members WHERE list = 'Bouncy' AND key NOT IN (SELECT value FROM json_each(?))", bouncy),
+    q(env, `UPDATE contacts SET type = 'Client' WHERE type = '' AND ${these} AND key IN (SELECT key FROM members WHERE list = 'Unconfirmed')`, alive),
+    q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Clients', key FROM members WHERE list = 'Unconfirmed' AND ${these}`, alive),
+    q(env, `DELETE FROM members WHERE list = 'Unconfirmed' AND ${these}`, alive),
+  ]);
+}
+const addTraces = (env, rows) => q(env, `INSERT INTO traces (email, kind, at, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]')
+  FROM json_each(?) WHERE true ON CONFLICT (email, kind) DO UPDATE SET at = max(at, excluded.at), n = n + excluded.n`, JSON.stringify(rows)).run();
+
+// Read once, then only what is new: the cursor says where we got to, here and in the record itself.
+async function scanHistory(env, asked) {
+  const sealed = await get(env, "password"), last = JSON.parse((await get(env, "history")) || "null");
+  const fresh = !asked && last && !last.more && Date.now() - Date.parse(last.at) < 6e5;
+  if (env.openImap && sealed && !fresh) {
+    try {
+      const password = await open(env, sealed);
+      let cursor = JSON.parse((await get(env, "history_cursor")) || "null"), head = await get(env, "history_head");
+      if (!cursor) { // a fresh database: take the record back out of the mailbox rather than reading everything again
+        const texts = [];
+        for (const data of await readSegments(await env.openImap(), env.SENDER, password)) texts.push(await open(env, data));
+        for (const e of traceEntries(texts).sort((x, y) => x.at.localeCompare(y.at))) {
+          await addTraces(env, e.body.traces);
+          [cursor, head] = [e.body.cursor, e.id];
+        }
+        if (head) { await set(env, "history_cursor", JSON.stringify(cursor)); await set(env, "history_head", head); }
+      }
+      const r = await readHistory(await env.openImap(), env.SENDER, password, cursor || {});
+      const sums = new Map();
+      for (const [email, kind, at] of r.traces) {
+        const t = sums.get(email + " " + kind) || [email, kind, at, 0];
+        if (at > t[2]) t[2] = at;
+        t[3]++;
+        sums.set(email + " " + kind, t);
+      }
+      if (sums.size) {
+        // The first segment carries everything already known; later ones only what is new.
+        const earlier = head ? [] : (await q(env, "SELECT email, kind, at, n FROM traces").all()).results.map((t) => [t.email, t.kind, t.at, t.n]);
+        const made = await segment(head, { cursor: r.cursor, traces: [...earlier, ...sums.values()] });
+        await saveSegment(await env.openImap(), env.SENDER, password, await seal(env, made.text));
+        await set(env, "history_head", made.head);
+        await addTraces(env, [...sums.values()]);
+      }
+      await set(env, "history_cursor", JSON.stringify(r.cursor));
+      await set(env, "history", JSON.stringify({ at: now(), more: r.more }));
+      await unset(env, "history_error");
+    } catch (e) { await set(env, "history_error", e.message); }
+  }
+  await sortOut(env);
+}
 
 /** Sends the next batch. Runs every 10 minutes and once when a campaign starts. */
 export async function tick(env) {
@@ -420,9 +489,11 @@ async function route(req, env, later) {
     });
   }
   if (b === "contacts") {
+    const { found } = await health(env);
     return json({
+      history: JSON.parse((await get(env, "history")) || "null"), historyError: await get(env, "history_error"),
       contacts: (await q(env, `SELECT c.email, c.name, c.type, c.email IN (SELECT email FROM blocked) AS blocked,
-        (SELECT group_concat(list, char(10)) FROM members m WHERE m.key = c.key) AS lists FROM contacts c ORDER BY c.email`).all()).results,
+        (SELECT group_concat(list, char(10)) FROM members m WHERE m.key = c.key) AS lists FROM contacts c ORDER BY c.email`).all()).results.map((c) => ({ ...c, health: found.get(c.email)?.state, why: found.get(c.email)?.why })),
       linked: !!(await get(env, "contacts_link")), synced: await get(env, "contacts_synced"),
       google: await get(env, "google_checked"), googleError: await get(env, "google_error"),
     });
@@ -442,6 +513,7 @@ async function route(req, env, later) {
   const body = await req.json();
 
   if (b === "allowance") { await checkGmail(env); return json(await allowance(env)); }
+  if (b === "history") { await scanHistory(env, body.now); return json({ ok: !(await get(env, "history_error")), error: await get(env, "history_error"), ...JSON.parse((await get(env, "history")) || "{}") }); }
   if (b === "google") {
     try { return json({ ok: true, ...(await syncGoogle(env)) }); }
     catch (e) { await set(env, "google_error", e.message); return json({ error: e.message }, 502); }
@@ -522,8 +594,10 @@ async function route(req, env, later) {
     }
     if (await q(env, "SELECT 1 FROM campaigns WHERE status = 'sending'").first()) return json({ error: "A campaign is still sending." }, 409);
     const blocked = new Set((await q(env, "SELECT email FROM blocked").all()).results.map((r) => r.email));
-    const to = [...new Set(String(body.to || "").toLowerCase().split(/[\s,;<>]+/).filter((e) => EMAIL.test(e) && !blocked.has(e)))];
-    if (!to.length) return json({ error: "No usable addresses in the list." }, 400);
+    const chosen = [...new Set(String(body.to || "").toLowerCase().split(/[\s,;<>]+/).filter((e) => EMAIL.test(e) && !blocked.has(e)))];
+    const dead = new Set([...(await health(env)).found].filter(([, h]) => h.state === "Bouncy").map(([e]) => e.toLowerCase()));
+    const to = chosen.filter((e) => !dead.has(e));
+    if (!to.length) return json({ error: chosen.length ? "Everyone chosen bounced before." : "No usable addresses in the list." }, 400);
     await discard(env); // one draft waits at a time
     const id = token(), link = token(), code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
     await set(env, "from:" + id, shown);

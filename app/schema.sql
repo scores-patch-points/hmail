@@ -8,3 +8,4 @@ CREATE INDEX IF NOT EXISTS events_id ON events (id);
 CREATE TABLE IF NOT EXISTS contacts (key TEXT PRIMARY KEY, email TEXT, name TEXT, type TEXT);
 CREATE TABLE IF NOT EXISTS members (list TEXT, key TEXT, PRIMARY KEY (list, key));
 CREATE TABLE IF NOT EXISTS reviews (campaign TEXT PRIMARY KEY, code TEXT, link TEXT, tries INTEGER);
+CREATE TABLE IF NOT EXISTS traces (email TEXT, kind TEXT, at TEXT, n INTEGER, PRIMARY KEY (email, kind));

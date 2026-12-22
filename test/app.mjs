@@ -144,4 +144,56 @@ env.LINK_BASE = "https://nice.example/hmail";
 await post("/api/discard", {});
 await post("/api/send", { subject: "Linked", body: "see https://x.org", address: "1 St", to: "a@b.org" });
 assert(delivered.at(-1).message.split("\r\n").filter((l) => /^[A-Za-z0-9+\/=]+$/.test(l)).map((l) => Buffer.from(l, "base64").toString()).join("").includes("https://nice.example/hmail/approve/"));
+// History: a returned message makes an address Bouncy and moves it out of Clients; an answer confirms an unconfirmed one.
+const { bounces } = await import(root + "/app/imap.mjs");
+assert.deepEqual(bounces("Final-Recipient: rfc822; Gone@Agency.gov\r\nAction: failed\r\nStatus: 5.1.1\r\n"), [["gone@agency.gov", "bounce"]]);
+assert.deepEqual(bounces("Final-Recipient: rfc822; a@b.gov\r\nStatus: 5.7.1\r\n")[0][1], "blocked");
+await post("/api/import", { text: "gone@agency.gov, back@agency.gov" });
+await post("/api/list", { name: "Clients", emails: ["gone@agency.gov"] });
+await post("/api/list", { name: "Unconfirmed", emails: ["back@agency.gov"] });
+const record = [], searches = [];
+const mail = () => {
+  let push, taking = null;
+  const enc = new TextEncoder(), readable = new ReadableStream({ start(c) { push = (s) => c.enqueue(enc.encode(s)); push("* OK ready\r\n"); } });
+  let folder = "";
+  const writable = new WritableStream({ write(chunk) {
+    const line = new TextDecoder().decode(chunk), tag = line.split(" ")[0];
+    if (taking) { if (line === "\r\n") { push(taking + " OK appended\r\n"); taking = null; } else record.push(line); return; }
+    if (line.includes(" APPEND ")) { taking = tag; return push("+ go\r\n"); }
+    if (line.includes(" LIST ")) push('* LIST (\\HasNoChildren \\All) "/" "[Gmail]/All Mail"\r\n');
+    if (line.includes(" EXAMINE ")) { folder = line.includes("hmail-history") ? "history" : "all"; push("* OK [UIDNEXT 20] next\r\n"); }
+    if (line.includes("UID SEARCH")) {
+      searches.push(line.trim());
+      if (folder === "history") push("* SEARCH " + record.map((_, i) => i + 1).join(" ") + "\r\n");
+      else push(line.includes("UID 1:*") ? (line.includes('"from:mailer') ? "* SEARCH 3\r\n" : "* SEARCH 7\r\n") : "* SEARCH 7\r\n");
+    }
+    if (folder === "history" && line.includes("UID FETCH")) record.forEach((m, i) => { const data = m.split('.jsonl.enc"\r\n\r\n')[1].split("\r\n--h--")[0]; push(`* ${i + 1} FETCH (UID ${i + 1} BODY[2] {${data.length}}\r\n${data})\r\n`); });
+    else if (line.includes("UID FETCH 3 ")) push('* 1 FETCH (UID 3 INTERNALDATE "01-Dec-2026 09:00:00 +0000" BODY[]<0> {90}\r\nFinal-Recipient: rfc822; gone@agency.gov\r\nStatus: 5.1.1\r\n)\r\n');
+    else if (line.includes("UID FETCH 7 ")) push('* 2 FETCH (UID 7 INTERNALDATE " 2-Dec-2026 09:00:00 +0000" BODY[HEADER.FIELDS (FROM AUTO-SUBMITTED)] {40}\r\nFrom: "Back" <back@agency.gov>\r\n\r\n)\r\n');
+    push(tag + " OK done\r\n");
+  } });
+  return { readable, writable };
+};
+env.openImap = async () => mail();
+const read = await post("/api/history", {}); if (!read.ok) console.log("Error history:", read.error); assert.deepEqual([read.ok, read.more], [true, false]);
+const after = Object.fromEntries((await post("/api/contacts")).contacts.map((c) => [c.email, c]));
+assert.deepEqual([after["gone@agency.gov"].health, after["gone@agency.gov"].lists.split("\n").sort()], ["Bouncy", ["All", "Bouncy"].filter((l) => after["gone@agency.gov"].lists.includes(l))]);
+assert.deepEqual([after["back@agency.gov"].health, after["back@agency.gov"].lists.includes("Clients"), after["back@agency.gov"].lists.includes("Unconfirmed")], ["Confirmed", true, false]);
+await post("/api/discard", {});
+assert.match((await post("/api/send", { subject: "s", body: "b", address: "a", to: "gone@agency.gov" })).error, /bounced before/);
+// The record is an encrypted attachment; a second look reads only new mail; an emptied database is rebuilt from it.
+assert.equal(record.length, 1); assert(!record[0].includes("agency.gov"), "the record must be encrypted");
+searches.length = 0;
+await post("/api/history", {}); assert.equal(searches.length, 0, "a second look within ten minutes costs nothing");
+await post("/api/history", { now: true });
+assert(searches.every((l) => l.includes("UID 20:*")), searches.join(" / ")); assert.equal(record.length, 1);
+await env.DB.batch([env.DB.prepare("DELETE FROM traces"), env.DB.prepare("DELETE FROM kv WHERE k IN ('history_cursor', 'history_head')")]);
+await post("/api/history", { now: true });
+assert.equal(Object.fromEntries((await post("/api/contacts")).contacts.map((c) => [c.email, c]))["gone@agency.gov"].health, "Bouncy");
+assert.equal(record.length, 1);
+if (process.env.KEEP_SEGMENTS) {
+  const { segment } = await import(root + "/app/history.mjs");
+  const one = await segment(null, { cursor: {}, traces: [["a@b.gov", "bounce", "2026-12-01T00:00:00Z", 1]] }), two = await segment(one.head, { cursor: {}, traces: [] });
+  (await import("node:fs")).writeFileSync(process.env.KEEP_SEGMENTS, one.text + two.text);
+}
 console.log("app tests passed");

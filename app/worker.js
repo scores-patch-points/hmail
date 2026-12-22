@@ -15,9 +15,11 @@ export class Clock {
     this.state = state;
     this.env = env;
   }
-  async fetch() {
+  async fetch(req) {
     if ((await this.state.storage.getAlarm()) === null) await this.state.storage.setAlarm(Date.now() + 600000);
-    return new Response("ok");
+    if (new URL(req.url).pathname !== "/api/history") return new Response("ok");
+    await prepared(this.env); // reading mail takes more time than an ordinary request is given
+    return handle(req, withSocket(this.env), () => {});
   }
   async alarm() {
     await this.state.storage.setAlarm(Date.now() + 600000); // set first, so a failure never stops the clock
@@ -29,6 +31,7 @@ export class Clock {
 export default {
   async fetch(req, env, ctx) {
     await prepared(env);
+    if (req.method === "POST" && new URL(req.url).pathname === "/api/history") return env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch(req);
     if (/^\/(api|approve)\//.test(new URL(req.url).pathname)) ctx.waitUntil(env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch("https://clock/"));
     return handle(req, withSocket(env), (p) => ctx.waitUntil(p));
   },

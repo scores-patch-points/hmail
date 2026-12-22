@@ -70,7 +70,7 @@ td.box,th.box{width:34px}tr.picked td{background:var(--tint)}
 .who{display:flex;gap:12px;align-items:center;min-width:0}.who b{display:block;font-weight:580}.who small{display:block;color:var(--mute);font-size:12.5px;overflow-wrap:anywhere}
 .avatar{width:34px;height:34px;flex:none;border-radius:50%;display:grid;place-items:center;font-weight:650;font-size:14px}
 button.plain{border:0;background:none;padding:2px 0;color:var(--mute);font-weight:400;font-size:13px;box-shadow:none}button.plain:hover{color:var(--accent);background:none}
-.tags{display:flex;gap:5px;flex-wrap:wrap}.tag{font-size:12px;padding:2px 9px;border-radius:99px;background:#f0efeb;white-space:nowrap}.tag.type{background:var(--tint);color:var(--accent-ink)}.tag.stop{background:#fdecec;color:#a33030}
+.tags{display:flex;gap:5px;flex-wrap:wrap}.tag{font-size:12px;padding:2px 9px;border-radius:99px;background:#f0efeb;white-space:nowrap}.tag.type{background:var(--tint);color:var(--accent-ink)}.tag.good{background:#e7f6ec;color:#1d6b3a}.tag.warn{background:#fff3dc;color:#8a5b00}.tag.stop{background:#fdecec;color:#a33030}
 .pager{justify-content:center;margin-top:12px}.sync{margin:0 6px 8px}.empty{text-align:center;padding:30px 0}
 table.clickable tr:not(:first-child){cursor:pointer}table.clickable tr:not(:first-child):hover td{background:var(--tint)}
 button.link{border:0;background:none;padding:0;box-shadow:none;font-weight:600;text-align:left}button.link:hover{background:none;color:var(--accent)}
@@ -398,7 +398,7 @@ function contacts(d, s) {
   const matching = () => {
     const words = filter.words.toLowerCase().split(/\s+/).filter(Boolean);
     const by = { email: (c) => c.email, name: (c) => (c.name || "\uffff") + c.email, org: (c) => orgOf(c) + " " + c.email }[filter.sort || "name"];
-    return d.contacts.filter((c) => (!filter.list || inList(c, filter.list)) && (!filter.type || (c.type || "No type") === filter.type) && (!filter.org || orgOf(c) === filter.org) &&
+    return d.contacts.filter((c) => (!filter.list || inList(c, filter.list)) && (!filter.type || (c.type || "No type") === filter.type) && (!filter.health || c.health === filter.health) && (!filter.org || orgOf(c) === filter.org) &&
       words.every((w) => (c.email + " " + c.name + " " + c.type).toLowerCase().includes(w))).sort((x, y) => by(x).localeCompare(by(y)));
   };
   const narrow = (changes) => { Object.assign(filter, changes, { page: 0 }); show(); };
@@ -411,11 +411,13 @@ function contacts(d, s) {
   };
   const item = (label, n, on, onclick) => el("button", { type: "button", class: "item", "aria-pressed": String(on), onclick }, el("span", {}, label), el("small", {}, String(n)));
   const showSide = () => {
-    const types = new Map();
+    const types = new Map(), healths = new Map();
+    for (const c of d.contacts) healths.set(c.health, (healths.get(c.health) || 0) + 1);
     for (const c of d.contacts) types.set(c.type || "No type", (types.get(c.type || "No type") || 0) + 1);
     side.replaceChildren(
       el("h3", {}, "Lists"), item("Everyone", d.contacts.length, !filter.list, () => narrow({ list: "" })),
       ...[...lists].map(([l, m]) => item(l, m.length, filter.list === l, () => narrow({ list: l }))),
+      el("h3", {}, "Health"), ...["Confirmed", "Quiet", "Unconfirmed", "Shaky", "Bouncy"].filter((h) => healths.get(h)).map((h) => item(h, healths.get(h), filter.health === h, () => narrow({ health: filter.health === h ? "" : h }))),
       el("h3", {}, "Type"), ...[...types].sort((x, y) => y[1] - x[1]).map(([t, n]) => item(t, n, filter.type === t, () => narrow({ type: filter.type === t ? "" : t }))));
   };
   const showBar = (found) => {
@@ -445,7 +447,7 @@ function contacts(d, s) {
       el("td", {}, el("div", { class: "who" }, el("span", { class: "avatar", style: "background:hsl(" + hue + " 55% 91%);color:hsl(" + hue + " 45% 32%)" }, who[0].toUpperCase()),
         el("div", {}, el("b", {}, who), el("small", {}, c.email)))),
       el("td", {}, el("button", { type: "button", class: "plain", title: "Show everyone at " + orgOf(c), onclick: () => narrow({ org: orgOf(c) }) }, orgOf(c))),
-      el("td", {}, el("div", { class: "tags" }, c.blocked ? el("span", { class: "tag stop" }, "Do not email") : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
+      el("td", {}, el("div", { class: "tags" }, c.blocked ? el("span", { class: "tag stop" }, "Do not email") : "", c.health && c.health !== "Unconfirmed" ? el("span", { class: "tag " + (c.health === "Bouncy" ? "stop" : c.health === "Shaky" ? "warn" : c.health === "Confirmed" ? "good" : ""), title: c.why }, c.health) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
         ...(c.lists || "").split("\n").filter((l) => l && l !== "All" && l !== filter.list).map((l) => el("span", { class: "tag" }, l)))));
   };
   const show = () => {
@@ -481,6 +483,8 @@ function contacts(d, s) {
     el("div", { class: "split" }, side, el("div", {}, main,
       el("div", { class: "row sync" }, el("span", { class: "mute" }, d.googleError || (d.google ? "Google Contacts checked " + new Date(d.google).toLocaleString() : "Google Contacts is checked each time the app opens.")),
         button("arrows-clockwise", "Check now", async () => added(await api("google", {})), "plain")),
+      el("div", { class: "row sync" }, el("span", { class: "mute" }, d.historyError ? "Mail history: " + d.historyError : d.history ? "Mail history read " + new Date(d.history.at).toLocaleString() + (d.history.more ? ", still working back through it." : ".") : "Mail history is read when you open the app, and sorts people for you."),
+        button("clock-counter-clockwise", "Read now", async () => { const r = await api("history", { now: true }); say(r.ok ? (r.more ? "Read a portion. More to go." : "Mail history is up to date.") : r.error); }, "plain")),
       el("details", { class: "quiet" }, el("summary", {}, icon("prohibit"), " Do not email (" + s.blocked.length + ")"),
         el("p", { class: "mute" }, s.blocked.join(", ") || "Nobody yet. People who unsubscribe show up here."), block,
         el("div", { class: "row" }, button("plus", "Add", async () => { await api("block", { emails: block.value }); load(); }), el("span", { class: "spacer" }),
@@ -596,13 +600,13 @@ function compose(s) {
   const field = (tag, key, attrs) => { const n = el(tag, attrs); n.value = draft[key] || ""; n.addEventListener("input", () => { draft[key] = n.value; refresh(); }); return n; };
   const out = el("p", { role: "alert" }, "");
   // Who it goes to: any number of lists, plus anyone typed in. Each person gets one copy.
-  let lists = new Map();
+  let lists = new Map(), dead = new Set();
   const chips = el("div", { class: "chips" }), total = el("p", { class: "mute" });
   const everyone = () => {
     const found = (draft.to.toLowerCase().match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g)) || [];
     for (const name of draft.lists) for (const c of lists.get(name) || []) found.push(c.email.toLowerCase());
     const blocked = new Set(s.blocked);
-    return [...new Set(found)].filter((e) => !blocked.has(e));
+    return [...new Set(found)].filter((e) => !blocked.has(e) && !dead.has(e));
   };
   const drawChips = () => chips.replaceChildren(...[...lists].map(([name, members]) => {
     const chip = button(draft.lists.has(name) ? "check" : "plus", name + " (" + members.length + ")", () => { draft.lists.has(name) ? draft.lists.delete(name) : draft.lists.add(name); drawChips(); refresh(); }, "chip");
@@ -656,7 +660,7 @@ function compose(s) {
       el("p", { class: "mute" }, "You get a draft first. Nothing goes to anyone else until you confirm it."),
       el("div", { class: "row" }, button("paper-plane-tilt", "Email me the draft", send, "primary")), out);
   page([["New campaign"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New campaign")), columns(left, right));
-  api("contacts").then((d) => { lists = listsOf(d.contacts || []); drawChips(); refresh(); });
+  api("contacts").then((d) => { lists = listsOf(d.contacts || []); dead = new Set((d.contacts || []).filter((c) => c.health === "Bouncy").map((c) => c.email.toLowerCase())); lists.delete("Bouncy"); drawChips(); refresh(); });
   refresh();
 }
 
@@ -667,7 +671,12 @@ async function load() {
   try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
   if (s.status === 401) return hosted ? login(s.sender) : start();
   // Once each time the app opens, without holding up the screen.
-  if (!checked) { checked = true; api("google", {}).then(() => view === "contacts" && load()).catch(() => {}); }
+  if (!checked) {
+    checked = true;
+    api("google", {}).then(() => view === "contacts" && load()).catch(() => {});
+    // Only new mail after the first time; a big mailbox is taken a portion at a time.
+    (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } if (view === "contacts") load(); })().catch(() => {});
+  }
   sender = s.sender;
   if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
   app.classList.toggle("wide", view === "contacts" || view === "new");
