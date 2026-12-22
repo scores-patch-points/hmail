@@ -113,4 +113,8 @@ r = await post("/api/google", {}); assert.equal(r.found, 0); assert.equal(asked.
 env.fetch = async () => new Response("no", { status: 401 });
 assert.equal((await call("/api/google", {})).status, 502);
 assert((await post("/api/contacts")).googleError.includes("app password"));
+await post("/api/brand", { brand: { font: "Arial", signature: "<b>Sig</b>" } });
+await post("/api/template", { template: { subject: "Saved", blocks: [] } });
+const kept = await (await call("/api/state")).json(); assert.deepEqual([kept.brand.signature, kept.template.subject], ["<b>Sig</b>", "Saved"]);
+assert.equal((await call("/api/brand", { brand: { signature: "x".repeat(200001) } })).status, 413);
 console.log("app tests passed");

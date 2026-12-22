@@ -261,7 +261,7 @@ function home(s) {
       button("sign-out", "Sign out", async () => { await api("logout", {}); localStorage.removeItem("token:" + server); load(); })),
     s.error ? el("div", { class: "card alert", role: "alert" }, icon("warning"), " " + s.error) : "",
     review,
-    el("p", { class: "row" }, button("plus", "New campaign", () => { view = "new"; load(); }, "primary"), button("address-book", "Contacts", () => { view = "contacts"; note = ""; load(); })),
+    el("p", { class: "row" }, button("plus", "New campaign", () => { view = "new"; load(); }, "primary"), button("signature", "Brand & signature", () => { view = "brand"; load(); }), button("address-book", "Contacts", () => { view = "contacts"; note = ""; load(); })),
     el("div", { class: "stats" },
       stat("paper-plane-tilt", "Sent today", s.today + " / " + s.cap),
       stat("envelope-open", "Opened", pct(s.campaigns.reduce((n, c) => n + c.opened, 0), sent)),
@@ -342,15 +342,27 @@ const web = (u) => { const t = String(u || "").trim(); return !t ? "" : /^https?
 const blockHtml = (b) => ({
   text: () => (b.value ? "<div>" + b.value + "</div>" : ""),
   image: () => (b.value ? '<div style="margin:12px 0"><img src="' + esc(web(b.value)) + '" alt="' + esc(b.label) + '" style="max-width:100%;height:auto"></div>' : ""),
-  button: () => (b.value && b.label ? '<div style="margin:16px 0"><a href="' + esc(web(b.value)) + '" style="display:inline-block;padding:10px 20px;border-radius:6px;background:#1a73e8;color:#ffffff;text-decoration:none;font-weight:bold">' + esc(b.label) + "</a></div>" : ""),
+  button: () => (b.value && b.label ? '<div style="margin:16px 0"><a href="' + esc(web(b.value)) + '" style="display:inline-block;padding:10px 20px;border-radius:6px;background:' + esc(brand.accent || "#1a73e8") + ';color:#ffffff;text-decoration:none;font-weight:bold">' + esc(b.label) + "</a></div>" : ""),
   divider: () => '<hr style="border:0;border-top:1px solid #dadce0;margin:16px 0">',
   html: () => b.value || "",
 })[b.type]();
+// Signatures are pasted in from elsewhere, so anything that could run is taken out first.
+function clean(html) {
+  const doc = new DOMParser().parseFromString(String(html || ""), "text/html"); // parsed, never run
+  doc.querySelectorAll("script,style,iframe,object,embed,link,meta,base,form,input,button,svg,math,template").forEach((n) => n.remove());
+  for (const n of doc.body.querySelectorAll("*"))
+    for (const { name, value } of [...n.attributes])
+      if (/^on|^srcdoc$/i.test(name) || (/^(href|src|action|formaction|xlink:href|background|poster)$/i.test(name) && !/^(https?:|mailto:|tel:)/i.test(value.trim()))) n.removeAttribute(name);
+  return doc.body.innerHTML;
+}
+let brand = {};
+const fontOf = () => brand.font || "Arial,Helvetica,sans-serif";
+const signatureHtml = () => (brand.signature ? '<div style="margin-top:20px">' + clean(brand.signature) + "</div>" : "");
 const messageHtml = () => {
   const inner = draft.blocks.map(blockHtml).join("");
   if (!inner) return "";
   const hidden = draft.preview ? '<div style="display:none;max-height:0;overflow:hidden">' + esc(draft.preview) + "</div>" : "";
-  return '<!--html-->' + hidden + '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#222222">' + inner + "</div>";
+  return '<!--html-->' + hidden + '<div dir="ltr" style="font-family:' + esc(fontOf()) + ";font-size:14px;line-height:1.5;color:" + esc(brand.color || "#222222") + '">' + inner + signatureHtml() + "</div>";
 };
 
 function builder(changed) {
@@ -379,7 +391,8 @@ function builder(changed) {
   const inside = (b) => {
     if (b.type === "text") {
       const n = el("div", { class: "paper", contenteditable: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Message text", "data-empty": "Write your message..." });
-      n.innerHTML = b.value || ""; // only ever what this person typed here
+      n.innerHTML = clean(b.value);
+      n.style.fontFamily = fontOf();
       n.addEventListener("input", () => { b.value = n.textContent.trim() || n.querySelector("li,img") ? n.innerHTML : ""; if (!b.value) n.replaceChildren(); changed(); });
       n.addEventListener("paste", (e) => { e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain")); });
       return n;
@@ -403,8 +416,34 @@ function builder(changed) {
     add("text", "text-t", "Text"), add("image", "image", "Picture"), add("button", "cursor-click", "Button"), add("divider", "minus", "Divider"), add("html", "code", "HTML")));
 }
 
+function branding(s) {
+  const now = { font: "Arial,Helvetica,sans-serif", color: "#222222", accent: "#1a73e8", address: s.address || "", ...(s.brand || {}) };
+  const font = el("select", { "aria-label": "Font" }, ...[["Arial,Helvetica,sans-serif", "Arial (Gmail)"], ["Georgia,serif", "Georgia"], ["'Times New Roman',serif", "Times"], ["Verdana,sans-serif", "Verdana"]].map(([v, t]) => el("option", { value: v }, t)));
+  font.value = now.font;
+  const colour = (key) => { const n = el("input", { type: "color", style: "width:64px;height:40px;padding:4px" }); n.value = now[key]; return n; };
+  const color = colour("color"), accent = colour("accent");
+  const sign = el("div", { class: "paper", contenteditable: "true", role: "textbox", "aria-label": "Signature", "data-empty": "Copy your signature from Gmail and paste it here", style: "border:1px solid var(--line);border-radius:10px;min-height:140px" });
+  sign.innerHTML = clean(now.signature);
+  // Pasting keeps the look of a Gmail signature, pictures and links included.
+  sign.addEventListener("paste", (e) => { const html = e.clipboardData.getData("text/html"); if (!html) return; e.preventDefault(); document.execCommand("insertHTML", false, clean(html)); });
+  const out = el("p", { role: "status" });
+  const save = async () => {
+    const r = await api("brand", { brand: { font: font.value, color: color.value, accent: accent.value, address: now.address, signature: sign.textContent.trim() || sign.querySelector("img") ? clean(sign.innerHTML) : "" } });
+    out.textContent = r.ok ? "Saved." : r.error;
+  };
+  app.replaceChildren(
+    el("header", {}, el("h1", {}, icon("signature"), "Brand & signature"), button("arrow-left", "Back", () => { view = "home"; load(); })),
+    el("div", { class: "card" }, el("h2", {}, icon("paint-brush"), "Look"), el("div", { class: "row" }, el("label", {}, "Font ", font), el("label", {}, "Text ", color), el("label", {}, "Buttons ", accent))),
+    el("div", { class: "card" }, el("h2", {}, icon("signature"), "Signature"), sign, el("div", { class: "row", style: "margin-top:14px" }, button("check", "Save", save, "primary")), out));
+}
+
 function compose(s) {
-  draft.address = draft.address || s.address || "";
+  draft.address = draft.address || s.address || s.brand?.address || "";
+  brand = s.brand || {};
+  if (!draft.blocks && s.template) {
+    const t = structuredClone(s.template);
+    Object.assign(draft, { blocks: t.blocks, subject: draft.subject || t.subject || "", preview: draft.preview || t.preview || "", to: draft.to || t.to || "" });
+  }
   draft.blocks = draft.blocks || [{ type: "text", value: "" }];
   const field = (tag, key, attrs) => { const n = el(tag, attrs); n.value = draft[key] || ""; n.addEventListener("input", () => { draft[key] = n.value; refresh(); }); return n; };
   const out = el("p", { role: "alert" }, "");
@@ -452,7 +491,14 @@ function compose(s) {
     section(2, "Subject", el("p", { class: "mute" }, "From ", from),
       el("label", {}, "Subject line", field("input", "subject", {})),
       el("label", {}, "Preview text (the grey words after the subject in an inbox)", field("input", "preview", {}))),
-    section(3, "Message", builder(refresh)),
+    section(3, "Message", builder(refresh),
+      el("div", { class: "row", style: "margin-top:14px" }, el("span", { class: "mute" }, brand.signature ? "Your signature is added underneath." : "No signature yet."), el("span", { class: "spacer" }),
+        button("signature", "Brand & signature", () => { view = "brand"; load(); }, "chip"),
+        button("floppy-disk", "Save as my template", async () => {
+          const r = await api("template", { template: { subject: draft.subject, preview: draft.preview, blocks: draft.blocks } });
+          out.textContent = r.ok ? "Saved. New campaigns start from this." : r.error;
+        }, "chip"),
+        button("file", "Start blank", () => { Object.assign(draft, { subject: "", preview: "", to: "", blocks: [{ type: "text", value: "" }] }); compose(s); }, "chip"))),
     section(4, "Review", el("div", { class: "row", style: "margin-bottom:14px" }, device("desktop", "Computer", ""), device("device-mobile", "Phone", "phone")),
       el("div", { class: "mail-head" }, shownSubject, shownPreview), frame,
       el("label", { style: "margin-top:18px" }, "Your mailing address (shown at the bottom)", field("input", "address", {})),
@@ -471,6 +517,7 @@ async function load() {
   // Once each time the app opens, without holding up the screen.
   if (!checked) { checked = true; api("google", {}).then(() => view === "contacts" && load()).catch(() => {}); }
   if (view === "new") return compose(s);
+  if (view === "brand") return branding(s);
   if (view === "contacts") return contacts(await api("contacts"));
   home(s);
   timer = setTimeout(() => { if (!document.activeElement.matches("textarea, input")) load(); }, 15000);

@@ -376,6 +376,7 @@ async function route(req, env, later) {
       sender: env.SENDER, cap: DAILY_CAP, today: await sentToday(env),
       address: await get(env, "address"), error: await get(env, "error"),
       sheet: env.SHEET_PAGE || null,
+      brand: JSON.parse((await get(env, "brand")) || "null"), template: JSON.parse((await get(env, "template")) || "null"),
       campaigns: (await q(env, CAMPAIGNS).all()).results.filter((c) => c.status !== "review"),
       review: await q(env, "SELECT c.id, c.subject, (SELECT COUNT(*) FROM sends s WHERE s.campaign = c.id) AS total FROM campaigns c WHERE c.status = 'review'").first(),
       blocked: (await q(env, "SELECT email FROM blocked ORDER BY email").all()).results.map((r) => r.email),
@@ -426,6 +427,12 @@ async function route(req, env, later) {
     const emails = String(body.emails).toLowerCase().split(/[\s,;]+/).filter((e) => EMAIL.test(e));
     if (emails.length) await env.DB.batch(emails.map((e) => q(env, "INSERT OR IGNORE INTO blocked (email) VALUES (?)", e)));
     return json({ ok: true, added: emails.length });
+  }
+  if (b === "brand" || b === "template") {
+    const value = JSON.stringify(body[b] || null);
+    if (value.length > 200000) return json({ error: "That is too large. Use web addresses for pictures." }, 413);
+    await set(env, b, value);
+    return json({ ok: true });
   }
   if (b === "discard") {
     await discard(env);
