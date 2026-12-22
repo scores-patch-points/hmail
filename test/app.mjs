@@ -117,4 +117,20 @@ await post("/api/brand", { brand: { font: "Arial", signature: "<b>Sig</b>" } });
 await post("/api/template", { template: { subject: "Saved", blocks: [] } });
 const kept = await (await call("/api/state")).json(); assert.deepEqual([kept.brand.signature, kept.template.subject], ["<b>Sig</b>", "Saved"]);
 assert.equal((await call("/api/brand", { brand: { signature: "x".repeat(200001) } })).status, 413);
+// Gmail's own count, read from Sent Mail, including a message with two recipients.
+const gmail = () => {
+  let push;
+  const enc = new TextEncoder(), readable = new ReadableStream({ start(c) { push = (s) => c.enqueue(enc.encode(s)); push("* OK ready\r\n"); } });
+  const writable = new WritableStream({ write(chunk) {
+    const [tag, verb] = new TextDecoder().decode(chunk).split(" ");
+    if (verb === "LIST") push('* LIST (\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"\r\n');
+    if (verb === "SEARCH") push("* SEARCH 4 9\r\n");
+    if (verb === "FETCH") push("* 4 FETCH (BODY[HEADER.FIELDS (TO CC BCC)] {20}\r\nTo: a@x.org\r\n\r\n)\r\n* 9 FETCH (BODY[HEADER.FIELDS (TO CC BCC)] {40}\r\nTo: \"b@x.org\" <b@x.org>, c@x.org\r\n\r\n)\r\n");
+    push(tag + " OK done\r\n");
+  } });
+  return { readable, writable };
+};
+env.openImap = async () => gmail();
+const counted = await post("/api/allowance", {});
+assert.deepEqual([counted.today >= 3, counted.left, counted.problem], [true, counted.cap - counted.today, null]);
 console.log("app tests passed");

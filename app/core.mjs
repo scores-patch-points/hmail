@@ -1,7 +1,10 @@
+import { sentLastDay } from "./imap.mjs";
 import { smtpSession, buildMessage, Rejected } from "./smtp.mjs";
 import { PAGE } from "./page.mjs";
 
 export const BATCH = 50, DAILY_CAP = 1500; // Gmail allows a Workspace account 2,000 messages a day
+const capFor = (env) => (/@(gmail|googlemail)\.com$/i.test(env.SENDER) ? 400 : DAILY_CAP); // a free account is allowed 500
+const LIMIT_HIT = /5\.4\.5|sending (limit|quota)|limit exceeded/i;
 const GIF = Uint8Array.from(atob("R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="), (c) => c.charCodeAt(0));
 const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 const now = () => new Date().toISOString();
@@ -63,6 +66,28 @@ export function render(body, address, base, sendId, fromName) {
 const sentToday = async (env) =>
   (await q(env, "SELECT COUNT(*) AS n FROM sends WHERE sent_at > ?", new Date(Date.now() - 864e5).toISOString()).first()).n;
 
+// What Gmail saw, plus anything sent from here since we last looked. Never less than our own count.
+async function usedToday(env) {
+  const own = await sentToday(env), seen = JSON.parse((await get(env, "gmail_sent")) || "null");
+  if (!seen || Date.now() - Date.parse(seen.at) > 36e5) return own;
+  const since = (await q(env, "SELECT COUNT(*) AS n FROM sends WHERE sent_at > ?", seen.at).first()).n;
+  return Math.max(own, seen.n + since);
+}
+async function checkGmail(env) {
+  const sealed = await get(env, "password"), seen = JSON.parse((await get(env, "gmail_sent")) || "null");
+  if (!env.openImap || !sealed || (seen && Date.now() - Date.parse(seen.at) < 3e5)) return;
+  try {
+    const at = now(), n = await sentLastDay(await env.openImap(), env.SENDER, await open(env, sealed));
+    await set(env, "gmail_sent", JSON.stringify({ n, at }));
+    await unset(env, "gmail_error");
+  } catch (e) { await set(env, "gmail_error", e.message); }
+}
+const allowance = async (env) => {
+  const cap = capFor(env), today = await usedToday(env), hit = await get(env, "limit_hit");
+  const paused = !!hit && Date.now() - Date.parse(hit) < 36e5;
+  return { cap, today, left: paused ? 0 : Math.max(0, cap - today), paused, checked: JSON.parse((await get(env, "gmail_sent")) || "null")?.at || null, problem: await get(env, "gmail_error") };
+};
+
 /** Sends the next batch. Runs every 10 minutes and once when a campaign starts. */
 export async function tick(env) {
   const campaign = await q(env, "SELECT * FROM campaigns WHERE status = 'sending' LIMIT 1").first();
@@ -75,7 +100,8 @@ async function sendBatch(env, campaign) {
   const sealed = await get(env, "password");
   if (!sealed) return set(env, "error", "Sign in again to resume sending.");
   await q(env, "UPDATE sends SET status = 'skipped' WHERE campaign = ? AND status = 'queued' AND email IN (SELECT email FROM blocked)", campaign.id).run();
-  const room = Math.min(BATCH, DAILY_CAP - (await sentToday(env)));
+  await checkGmail(env);
+  const room = Math.min(BATCH, (await allowance(env)).left);
   if (room <= 0) return;
   // Claimed in one statement, so two runs can never take the same person.
   const { results } = await q(env,
@@ -92,7 +118,11 @@ async function sendBatch(env, campaign) {
         await session.send(email, buildMessage({ from: env.SENDER, fromName: env.FROM_NAME || env.SENDER, to: email, subject: campaign.subject, ...render(campaign.body, address, base, id, env.FROM_NAME || env.SENDER) }));
         done.push(q(env, "UPDATE sends SET status = 'sent', sent_at = ? WHERE id = ?", now(), id));
       } catch (e) {
-        if (!(e instanceof Rejected)) throw e;
+        // Over Google's limit is not this person's fault: stop, and keep everyone queued.
+        if (!(e instanceof Rejected) || LIMIT_HIT.test(e.message)) {
+          if (LIMIT_HIT.test(e.message)) { await set(env, "limit_hit", now()); done.push(q(env, "UPDATE sends SET status = 'queued' WHERE id = ?", id)); }
+          throw e;
+        }
         done.push(q(env, "UPDATE sends SET status = ? WHERE id = ?", "failed: " + e.message, id));
       }
     }
@@ -373,7 +403,7 @@ async function route(req, env, later) {
 
   if (b === "state") {
     return json({
-      sender: env.SENDER, cap: DAILY_CAP, today: await sentToday(env),
+      sender: env.SENDER, ...(await allowance(env)),
       address: await get(env, "address"), error: await get(env, "error"),
       sheet: env.SHEET_PAGE || null,
       brand: JSON.parse((await get(env, "brand")) || "null"), template: JSON.parse((await get(env, "template")) || "null"),
@@ -393,6 +423,7 @@ async function route(req, env, later) {
   if (req.method !== "POST") return json({ error: "Not found" }, 404);
   const body = await req.json();
 
+  if (b === "allowance") { await checkGmail(env); return json(await allowance(env)); }
   if (b === "google") {
     try { return json({ ok: true, ...(await syncGoogle(env)) }); }
     catch (e) { await set(env, "google_error", e.message); return json({ error: e.message }, 502); }

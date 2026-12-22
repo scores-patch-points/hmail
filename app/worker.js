@@ -2,7 +2,8 @@ import { connect } from "cloudflare:sockets";
 import { handle, tick } from "./core.mjs";
 import SCHEMA from "./schema.sql"; // loaded as text
 
-const withSocket = (env) => ({ ...env, openSocket: async () => connect({ hostname: "smtp.gmail.com", port: 465 }, { secureTransport: "on" }) });
+const tls = (hostname, port) => async () => connect({ hostname, port }, { secureTransport: "on" });
+const withSocket = (env) => ({ ...env, openSocket: tls("smtp.gmail.com", 465), openImap: tls("imap.gmail.com", 993) });
 
 // The tables are made on first use, so publishing is a single step.
 let ready;
