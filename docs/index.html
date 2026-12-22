@@ -116,7 +116,7 @@ function start(message) {
     try {
       const found = (await helper("/find", { email: mail }).catch(() => ({}))).url;
       let target = address.value.trim() || found || (mail === known ? server : "");
-      if (!target) { addressBox.hidden = false; newBox.open = true; return (status.textContent = "Paste its address, or make one below."); }
+      if (!target) { addressBox.hidden = false; return (status.textContent = "Paste its address, or make one below."); }
       const url = new URL(target);
       if (url.protocol !== "https:" && url.hostname !== "localhost") return (status.textContent = "The address must start with https.");
       server = url.origin;
@@ -128,39 +128,34 @@ function start(message) {
       // Remember it for this email, so any other browser only needs the sign-in.
       if (server !== found) await helper("/register", { email: mail, password: password.value, url: server }).catch(() => {});
       load();
-    } catch { addressBox.hidden = false; newBox.open = true; status.textContent = "Could not reach your mailer."; }
+    } catch { addressBox.hidden = false; status.textContent = "Could not reach your mailer."; }
   });
-  const email = el("input", { type: "email", placeholder: "you@yourdomain.com", required: "" });
-  const name = el("input", { placeholder: "Your organization" });
-  const accept = el("input", { type: "checkbox", required: "", style: "width:auto;margin-right:8px" });
+  // New here: one button, using the email typed above. Pressing it is the acceptance stated under it.
   const out = el("p", { role: "status" });
-  const go = el("button", { class: "primary" }, icon("magic-wand"), "Make my mailer");
-  const form = el("form", {}, el("h2", {}, "Send email to a lot of people, free"),
-    el("label", {}, "Your Gmail or work email", email), el("label", {}, "Name people will see", name),
-    el("p", {}, el("label", {}, accept, "I accept Cloudflare's ", link("https://www.cloudflare.com/terms/", "file-text", "Terms", ""), " and ", link("https://www.cloudflare.com/privacypolicy/", "lock", "Privacy Policy", ""))),
-    go, out);
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  const go = button("magic-wand", "New here? Make my mailer", async () => {
+    if (!who.value || !who.checkValidity()) { who.focus(); return (out.textContent = "Type your email above first."); }
+    const mail = who.value.trim().toLowerCase();
     go.disabled = true;
     try {
       out.textContent = "Getting started...";
       const challenge = await helper("/challenge");
       if (challenge.error) throw new Error(challenge.error);
-      const checkpoints = await solve(challenge, (d) => (out.textContent = "Proving you are not a robot army... " + Math.round(d * 100) + "%"));
+      const checkpoints = await solve(challenge, (d) => (out.textContent = "Getting ready... " + Math.round(d * 100) + "%"));
       out.textContent = "Building your mailer...";
-      const made = await helper("/make", { email: email.value, name: name.value, accept: accept.checked, challengeToken: challenge.challengeToken, checkpoints });
+      const made = await helper("/make", { email: mail, accept: true, challengeToken: challenge.challengeToken, checkpoints });
       if (made.error) { if (made.claim) out.after(link(made.claim, "key", "Claim the account anyway")); throw new Error(made.error); }
       server = made.url;
       localStorage.setItem("server", server);
-      localStorage.setItem("email", email.value.trim().toLowerCase());
+      localStorage.setItem("email", mail);
       claimStep(made);
     } catch (err) {
       out.textContent = err.message;
       go.disabled = false;
     }
   });
-  const newBox = el("details", { class: "card" }, el("summary", {}, "New here? Make my mailer"), form);
-  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), signIn, newBox);
+  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), signIn,
+    el("div", { class: "card login" }, go,
+      el("p", { class: "mute" }, "Making one accepts Cloudflare's ", el("a", { href: "https://www.cloudflare.com/terms/", target: "_blank", rel: "noreferrer" }, "Terms"), " and ", el("a", { href: "https://www.cloudflare.com/privacypolicy/", target: "_blank", rel: "noreferrer" }, "Privacy Policy")), out));
 }
 
 function claimStep(made) {

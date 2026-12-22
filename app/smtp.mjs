@@ -53,7 +53,7 @@ export function buildMessage({ from, fromName, to, subject, text, html }) {
   if (/[\r\n]/.test(from + to + subject + fromName)) throw new Rejected("Line break in a header");
   const part = (type, body) => `--part\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap(body)}\r\n`;
   return [
-    `From: ${header(fromName)} <${from}>`, `To: <${to}>`, `Subject: ${header(subject)}`,
+    `From: ${fromName && fromName !== from ? header(fromName) + " " : ""}<${from}>`, `To: <${to}>`, `Subject: ${header(subject)}`,
     `Date: ${new Date().toUTCString().replace("GMT", "+0000")}`,
     `Message-ID: <${crypto.randomUUID()}@${from.split("@")[1]}>`,
     `List-Unsubscribe: <mailto:${from}?subject=unsubscribe>`,
