@@ -13,6 +13,7 @@ header{display:flex;align-items:center;gap:12px;margin-bottom:20px}header h1{fon
 i.ph{font-size:1.2em;vertical-align:-3px}
 button,a.btn{font:inherit;display:inline-flex;gap:6px;align-items:center;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+select{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;margin-bottom:12px}
 input,textarea{font:inherit;width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;margin:4px 0 12px}
 table{width:100%;border-collapse:collapse}th{text-align:left;font-size:12px;color:var(--mute)}td,th{padding:8px 6px;border-bottom:1px solid var(--line)}
 progress{width:100%;height:10px;accent-color:var(--accent)}
@@ -31,7 +32,7 @@ const el = (tag, attrs = {}, ...kids) => {
 const icon = (name) => el("i", { class: "ph ph-" + name, "aria-hidden": "true" });
 const button = (name, label, onclick, cls = "") => el("button", { type: "button", class: cls, onclick }, icon(name), label);
 // Served by the mailer itself, the server is this address; served from GitHub, the person types theirs.
-const hosted = !location.hostname.endsWith(".github.io") && !window.STATIC_FRONT_END;
+const hosted = !!window.MAILER_PAGE; // set in the copy the mailer serves; false on the public site
 let server = hosted ? "" : localStorage.getItem("server") || "";
 async function api(path, body) {
   const token = localStorage.getItem("token:" + server);
@@ -93,6 +94,7 @@ const solve = (challenge, progress) => new Promise((ok, fail) => {
 });
 
 const HELPER = window.HELPER || "https://hmail-setup.fragrant-deposit.workers.dev"; // the setup helper's address, filled in when it is published
+const PIPE = window.PIPE || "wss://pipe.hyphae.social/";
 const helper = async (path, body) => (await fetch(HELPER + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) })).json();
 
 // The website's first screen: sign in with email and app password. The mailer is found by email.
@@ -116,7 +118,7 @@ function start(message) {
     try {
       const found = (await helper("/find", { email: mail }).catch(() => ({}))).url;
       let target = address.value.trim() || found || (mail === known ? server : "");
-      if (!target) { addressBox.hidden = false; return (status.textContent = "Paste its address, or make one below."); }
+      if (!target) { addressBox.hidden = false; return (status.textContent = "Paste your mailer's address."); }
       const url = new URL(target);
       if (url.protocol !== "https:" && url.hostname !== "localhost") return (status.textContent = "The address must start with https.");
       server = url.origin;
@@ -137,25 +139,28 @@ function start(message) {
     const mail = who.value.trim().toLowerCase();
     go.disabled = true;
     try {
-      out.textContent = "Getting started...";
-      const challenge = await helper("/challenge");
-      if (challenge.error) throw new Error(challenge.error);
-      const checkpoints = await solve(challenge, (d) => (out.textContent = "Getting ready... " + Math.round(d * 100) + "%"));
-      out.textContent = "Building your mailer...";
-      const made = await helper("/make", { email: mail, accept: true, challengeToken: challenge.challengeToken, checkpoints });
-      if (made.error) { if (made.claim) out.after(link(made.claim, "key", "Claim the account anyway")); throw new Error(made.error); }
+      // Someone who already has a mailer is asked to sign in, not given a second one.
+      if ((await helper("/find", { email: mail }).catch(() => ({}))).url || (mail === known && server)) { password.focus(); go.disabled = false; return (out.textContent = "You already have a mailer. Sign in above."); }
+      out.textContent = "Connecting...";
+      const { carrier, makeMailer } = await import("./make.mjs");
+      const { default: files } = await import("./bundle.mjs");
+      const made = await makeMailer({ email: mail, accept: true, files, solve, fetcher: await carrier(PIPE), progress: (t) => (out.textContent = t) });
       server = made.url;
       localStorage.setItem("server", server);
       localStorage.setItem("email", mail);
       claimStep(made);
     } catch (err) {
-      out.textContent = err.message;
+      out.textContent = err.message || String(err);
+      if (err.claim) out.after(link(err.claim, "key", "Claim the account anyway"));
       go.disabled = false;
     }
   });
-  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), signIn,
-    el("div", { class: "card login" }, go,
-      el("p", { class: "mute" }, "Making one accepts Cloudflare's ", el("a", { href: "https://www.cloudflare.com/terms/", target: "_blank", rel: "noreferrer" }, "Terms"), " and ", el("a", { href: "https://www.cloudflare.com/privacypolicy/", target: "_blank", rel: "noreferrer" }, "Privacy Policy")), out));
+  const make = el("div", { class: "card login" }, go,
+    el("p", { class: "mute" }, "Making one accepts Cloudflare's ", el("a", { href: "https://www.cloudflare.com/terms/", target: "_blank", rel: "noreferrer" }, "Terms"), " and ", el("a", { href: "https://www.cloudflare.com/privacypolicy/", target: "_blank", rel: "noreferrer" }, "Privacy Policy")), out);
+  make.hidden = true;
+  // The button shows only while the pipe it needs is answering.
+  fetch(PIPE.replace(/^ws/, "http") + "health").then((r) => { make.hidden = !r.ok; }).catch(() => {});
+  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), signIn, make);
 }
 
 function claimStep(made) {
@@ -170,6 +175,8 @@ function claimStep(made) {
 
 let view = "home", timer;
 const draft = { subject: "", body: "", to: "" };
+const picked = new Set(), filter = { words: "", list: "" };
+let note = "", checked = false;
 
 const setup = (sender, name, label, path) => el("p", {},
   el("a", { class: "btn", target: "_blank", rel: "noreferrer", href: "https://myaccount.google.com/" + path + "?authuser=" + encodeURIComponent(sender || "") }, icon(name), label, icon("arrow-square-out")));
@@ -204,11 +211,20 @@ function home(s) {
   const active = s.campaigns.find((c) => c.status === "sending");
   const stat = (name, label, value) => el("div", { class: "card" }, el("span", {}, icon(name), " " + label), el("b", {}, value));
   const block = el("textarea", { rows: "2", placeholder: "Addresses to never email" });
+  const code = el("input", { inputmode: "numeric", autocomplete: "off", placeholder: "Code from the draft", style: "max-width:200px;margin:0" });
+  const wrong = el("p", { role: "alert" });
+  const review = s.review ? el("div", { class: "card alert" }, el("h2", {}, icon("envelope-open"), " Waiting for your review"),
+    el("p", {}, el("strong", {}, s.review.subject), " to " + s.review.total + " people. The draft is in " + s.sender + "."),
+    el("div", { class: "row" }, code, button("paper-plane-tilt", "Confirm and send", async () => {
+      const r = await api("approve", { id: s.review.id, code: code.value });
+      r.ok ? load() : (wrong.textContent = r.error);
+    }, "primary"), button("trash", "Discard", async () => { await api("discard", {}); load(); })), wrong) : "";
   app.replaceChildren(
     el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail"), el("span", { class: "mute" }, s.sender),
       button("sign-out", "Sign out", async () => { await api("logout", {}); localStorage.removeItem("token:" + server); load(); })),
     s.error ? el("div", { class: "card alert", role: "alert" }, icon("warning"), " " + s.error) : "",
-    el("p", {}, button("plus", "New campaign", () => { view = "new"; load(); }, "primary")),
+    review,
+    el("p", { class: "row" }, button("plus", "New campaign", () => { view = "new"; load(); }, "primary"), button("address-book", "Contacts", () => { view = "contacts"; note = ""; load(); })),
     el("div", { class: "stats" },
       stat("paper-plane-tilt", "Sent today", s.today + " / " + s.cap),
       stat("envelope-open", "Opened", pct(s.campaigns.reduce((n, c) => n + c.opened, 0), sent)),
@@ -229,28 +245,117 @@ function home(s) {
         s.sheet ? el("a", { class: "btn", href: s.sheet, target: "_blank", rel: "noreferrer" }, icon("table"), "Open sheet") : null)));
 }
 
+const listsOf = (contacts) => {
+  const all = new Map();
+  for (const c of contacts) for (const l of (c.lists || "").split("\n").filter(Boolean)) all.set(l, [...(all.get(l) || []), c]);
+  return all;
+};
+
+function contacts(d) {
+  const lists = listsOf(d.contacts);
+  if (filter.list && !lists.has(filter.list)) filter.list = "";
+  const say = (t) => { note = t; load(); };
+  const added = (r) => say(r.ok ? (r.found === undefined ? "Done." : r.found + " people read, " + r.added + " new.") : r.error);
+  const box = el("textarea", { rows: "3", placeholder: "Paste addresses, or cells copied from a spreadsheet" });
+  const file = el("input", { type: "file", accept: ".csv,.tsv,.txt" });
+  file.addEventListener("change", async () => file.files[0] && added(await api("import", { text: await file.files[0].text() })));
+  const name = el("input", { placeholder: "List name", list: "names" });
+  const results = el("div", {}), count = el("span", { class: "mute" });
+  const matching = () => d.contacts.filter((c) => (!filter.list || (c.lists || "").split("\n").includes(filter.list)) &&
+    (c.email + " " + c.name + " " + c.type).toLowerCase().includes(filter.words.toLowerCase()));
+  const tick = (checked, onchange) => { const n = el("input", { type: "checkbox", style: "width:auto;margin:0" }); n.checked = checked; n.addEventListener("change", () => onchange(n.checked)); return n; };
+  const show = () => {
+    const found = matching();
+    count.textContent = picked.size + " selected, " + found.length + " shown";
+    results.replaceChildren(el("table", {},
+      el("tr", {}, el("th", {}, tick(found.length > 0 && found.every((c) => picked.has(c.email)), (on) => { found.forEach((c) => (on ? picked.add(c.email) : picked.delete(c.email))); show(); })), ...["Name", "Email", "Type", "Lists"].map((h) => el("th", {}, h))),
+      ...found.slice(0, 200).map((c) => el("tr", {}, el("td", {}, tick(picked.has(c.email), (on) => { on ? picked.add(c.email) : picked.delete(c.email); show(); })),
+        ...[c.name, c.email + (c.blocked ? " (do not email)" : ""), c.type, (c.lists || "").split("\n").join(", ")].map((v) => el("td", {}, v || ""))))),
+      found.length > 200 ? el("p", { class: "mute" }, "First 200 shown. The top box selects all " + found.length + ".") : "");
+  };
+  const change = async (remove) => {
+    if (!picked.size) return (count.textContent = "Tick some people first.");
+    const r = await api("list", { name: name.value || filter.list, emails: [...picked], remove });
+    if (r.ok) picked.clear();
+    say(r.ok ? "List updated." : r.error);
+  };
+  const search = el("input", { type: "search", placeholder: "Search name, address or type" });
+  search.value = filter.words;
+  search.addEventListener("input", () => { filter.words = search.value; show(); });
+  const which = el("select", {}, el("option", { value: "" }, "Everyone (" + d.contacts.length + ")"), ...[...lists].map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
+  which.value = filter.list;
+  which.addEventListener("change", () => { filter.list = which.value; show(); });
+  app.replaceChildren(
+    el("header", {}, el("h1", {}, icon("address-book"), "Contacts"), button("arrow-left", "Back", () => { view = "home"; load(); })),
+    note ? el("div", { class: "card", role: "status" }, note) : "",
+    el("div", { class: "card" }, el("h2", {}, icon("address-book"), " Google Contacts"),
+      el("div", { class: "row" }, el("span", { class: "mute" }, d.googleError || (d.google ? "Checked " + new Date(d.google).toLocaleString() : "Checked each time the app opens.")), el("span", { class: "spacer" }),
+        button("arrows-clockwise", "Check now", async () => added(await api("google", {})))),
+      el("h2", { style: "margin-top:16px" }, icon("upload-simple"), " Add from a file, or paste"), file, box,
+      button("plus", "Add people", async () => added(await api("import", { text: box.value })))),
+    el("div", { class: "card" }, el("div", { class: "row" }, which, el("span", { class: "spacer" }), count), search,
+      el("div", { class: "row" }, el("div", { style: "flex:1" }, name), button("plus", "Add to list", () => change(false)), button("minus", "Remove", () => change(true))),
+      el("datalist", { id: "names" }, ...[...lists.keys()].map((l) => el("option", { value: l }))), results));
+  show();
+}
+
+// The open-source GrapesJS newsletter editor, pinned to exact files.
+const EDITOR = [
+  ["https://unpkg.com/grapesjs@0.22.12/dist/css/grapes.min.css", "VbFAygpbyrPUPa4C5XDgQX3CitfqHh6E5d55hhHN0lFGE90ROZejCvzuoXeZwlU7"],
+  ["https://unpkg.com/grapesjs@0.22.12/dist/grapes.min.js", "x8rJivSVePcBFmGbtjnh2XDLavJS9Hmh5XrwkHqKAF9x6fJOmChM7tUCuWWkj/LC"],
+  ["https://unpkg.com/grapesjs-preset-newsletter@1.0.2/dist/index.js", "g6PRPz/Tx4TepexHMqRJ2fmXdDh3pdPgAjQOUwYZh7R1eAxdY2yG2XKwRykvQZB7"],
+];
+let editorFiles;
+const loadEditor = () => (editorFiles ||= EDITOR.reduce((before, [url, hash]) => before.then(() => new Promise((ok, fail) => {
+  const css = url.endsWith(".css");
+  const n = el(css ? "link" : "script", { integrity: "sha384-" + hash, crossorigin: "anonymous", ...(css ? { rel: "stylesheet", href: url } : { src: url }) });
+  n.onload = ok; n.onerror = () => { editorFiles = null; fail(new Error("editor")); };
+  document.head.append(n);
+})), Promise.resolve()));
+const STARTER = '<table width="100%" style="max-width:600px;margin:0 auto;font-family:Arial,sans-serif"><tr><td style="padding:24px"><h1 style="font-size:22px">Your headline</h1><p style="font-size:15px;line-height:1.6">Write your message here. Double-click to edit.</p><a href="https://example.org" style="display:inline-block;padding:10px 18px;background:#1f5eff;color:#ffffff;text-decoration:none;border-radius:6px">Learn more</a></td></tr></table>';
+
 function compose(s) {
   const field = (tag, key, attrs) => { const n = el(tag, attrs); n.value = draft[key] || ""; n.addEventListener("input", () => (draft[key] = n.value)); return n; };
   draft.address = draft.address || s.address || "";
   const out = el("p", { role: "alert" }, "");
-  const run = async (path) => {
-    const r = await api(path, draft);
+  let editor = null, to;
+  const box = el("div", {}, el("p", { class: "mute" }, "Loading the editor..."));
+  const run = async () => {
+    if (editor) draft.body = "<!--html-->" + editor.runCommand("gjs-get-inlined-html");
+    const r = await api("send", draft);
     if (!r.ok) return (out.textContent = r.error);
-    if (path === "test") return (out.textContent = "Test sent to " + s.sender + ".");
-    Object.assign(draft, { subject: "", body: "", to: "" }); view = "home"; load();
+    Object.assign(draft, { subject: "", body: "", to: "", project: null }); view = "home"; load();
   };
+  loadEditor().then(() => {
+    const node = el("div", {});
+    box.replaceChildren(node);
+    editor = grapesjs.init({ container: node, height: "560px", storageManager: false, plugins: [window["grapesjs-preset-newsletter"]], assetManager: { upload: false, embedAsBase64: false } });
+    draft.project ? editor.loadProjectData(draft.project) : editor.setComponents(STARTER);
+    editor.on("update", () => (draft.project = editor.getProjectData()));
+  }).catch(() => box.replaceChildren(el("p", { class: "mute" }, "The editor could not load. Type plain text instead."), field("textarea", "body", { rows: "10" })));
+  // Choosing a list puts its people in the "Send to" box, where they can still be edited.
+  const picker = el("div", {});
+  api("contacts").then((d) => {
+    const lists = listsOf(d.contacts || []);
+    if (!lists.size) return;
+    const choose = el("select", {}, el("option", { value: "" }, "Add a list..."), ...[...lists].map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
+    choose.addEventListener("change", () => {
+      if (!choose.value) return;
+      to.value = draft.to = [draft.to.trim(), ...lists.get(choose.value).map((c) => c.email)].filter(Boolean).join("\n");
+      choose.value = "";
+    });
+    picker.append(choose);
+  });
   app.replaceChildren(
     el("header", {}, el("h1", {}, icon("pencil-simple"), "New campaign"), button("arrow-left", "Back", () => { view = "home"; load(); })),
     el("div", { class: "card" },
+      picker,
       el("label", {}, "Subject", field("input", "subject", {})),
-      el("label", {}, "Message (web addresses become tracked links)", field("textarea", "body", { rows: "10" })),
-      el("label", {}, "Send to (paste addresses)", field("textarea", "to", { rows: "5" })),
+      el("div", { style: "margin-bottom:12px" }, box),
+      el("label", {}, "Send to (paste addresses)", (to = field("textarea", "to", { rows: "5" }))),
       el("label", {}, "Your mailing address (shown at the bottom)", field("input", "address", {})),
-      el("div", { class: "row" }, button("flask", "Send test to me", () => run("test")),
-        button("paper-plane-tilt", "Send campaign", () => {
-          const n = new Set((draft.to.toLowerCase().match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g)) || []).size;
-          if (confirm('Send "' + draft.subject + '" to ' + n + " addresses?")) run("send");
-        }, "primary")), out));
+      el("p", { class: "mute" }, "You get a draft first. Nothing is sent to the list until you confirm it."),
+      el("div", { class: "row" }, button("paper-plane-tilt", "Email me the draft", run, "primary")), out));
 }
 
 async function load() {
@@ -259,9 +364,12 @@ async function load() {
   let s;
   try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
   if (s.status === 401) return hosted ? login(s.sender) : start();
+  // Once each time the app opens, without holding up the screen.
+  if (!checked) { checked = true; api("google", {}).then(() => view === "contacts" && load()).catch(() => {}); }
   if (view === "new") return compose(s);
+  if (view === "contacts") return contacts(await api("contacts"));
   home(s);
-  timer = setTimeout(() => { if (!document.activeElement.matches("textarea")) load(); }, 15000);
+  timer = setTimeout(() => { if (!document.activeElement.matches("textarea, input")) load(); }, 15000);
 }
 load();
 </script></body></html>

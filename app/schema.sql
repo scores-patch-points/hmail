@@ -5,3 +5,6 @@ CREATE TABLE IF NOT EXISTS blocked (email TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 CREATE INDEX IF NOT EXISTS sends_campaign ON sends (campaign, status);
 CREATE INDEX IF NOT EXISTS events_id ON events (id);
+CREATE TABLE IF NOT EXISTS contacts (key TEXT PRIMARY KEY, email TEXT, name TEXT, type TEXT);
+CREATE TABLE IF NOT EXISTS members (list TEXT, key TEXT, PRIMARY KEY (list, key));
+CREATE TABLE IF NOT EXISTS reviews (campaign TEXT PRIMARY KEY, code TEXT, link TEXT, tries INTEGER);

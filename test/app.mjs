@@ -18,7 +18,17 @@ assert.equal((await call("/api/send", { subject: "s", body: "b" }, { "content-ty
 await call("/api/block", { emails: "p0@example.org" });
 const to = [...Array(120).keys()].map((i) => `p${i}@example.org`).concat("P1@example.org", "bounce@example.org", "junk").join("\n");
 const sent = await (await call("/api/send", { subject: "Hi é", body: "See https://example.org/a?x=1&y=2 now <b>", to, address: "1 Test St" })).json();
-assert.equal(sent.count, 120); await pending; assert.equal(delivered.length + 0 >= 49, true);
+assert.equal(sent.count, 120);
+// nothing goes to the list before review
+await tick(env); assert.equal(delivered.length, 1); assert.equal(delivered[0].to, SENDER);
+const textOf = (m) => Buffer.from(m.split("text/plain")[1].split("\r\n\r\n")[1].split("--part")[0], "base64").toString();
+const note = textOf(delivered[0].message), code = note.match(/code: (\d{6})/)[1], approveUrl = note.match(/open: (\S+)/)[1];
+let st = await (await call("/api/state")).json(); assert.equal(st.review.total, 120); assert.equal(st.campaigns.length, 0);
+assert((await (await handle(new Request(approveUrl), env, () => {})).text()).includes("I reviewed it"));
+await tick(env); assert.equal(delivered.length, 1); // opening the link alone sends nothing
+assert.equal((await call("/api/approve", { id: st.review.id, code: code === "000000" ? "000001" : "000000" })).status, 400);
+delivered.splice(0);
+assert.equal((await call("/api/approve", { id: st.review.id, code })).status, 200); await pending; assert(delivered.length >= 49);
 await tick(env); await tick(env); await tick(env);
 assert.equal(delivered.length, 119); assert.equal(new Set(delivered.map((d) => d.to)).size, 119);
 let s = await (await call("/api/state")).json();
@@ -39,4 +49,68 @@ assert.equal((await call("/api/login", { email: SENDER, password: DEMO_PASSWORD 
 const page = (await import(root + "/app/page.mjs")).PAGE;
 new Function(page.split("<script>")[1].split("</script>")[0]);
 assert(!page.includes("\\\\s"), "over-escaped pattern");
+// contacts: dedupe, lists, sheet link
+env.EXCLUDE = "nobody-wanted";
+const post = async (p, b) => (await call(p, b)).json();
+let r = await post("/api/import", { text: "Email,Name,Type\nA.B+x@gmail.com,\"Ann, Bee\",Client\nab@gmail.com,,\nnobody-wanted@x.org,N,\nz@x.org,,Service" });
+assert.deepEqual([r.found, r.added], [2, 2]);
+r = await post("/api/import", { text: "First Name,Last Name,E-mail 1 - Value\nZed,Z,Z@x.org ::: z2@x.org" }); assert.deepEqual([r.found, r.added], [2, 1]);
+r = await post("/api/import", { text: "Cy <c@x.org>\nd@x.org, e@x.org" }); assert.deepEqual([r.found, r.added], [3, 3]);
+await post("/api/list", { name: "Fall", emails: ["ab@gmail.com", "z@x.org", "stranger@x.org"] });
+await post("/api/list", { name: "Fall", emails: ["z@x.org"], remove: true });
+let book = await post("/api/contacts");
+const ann = book.contacts.find((c) => c.name === "Ann, Bee");
+assert.deepEqual([ann.type, ann.lists, book.contacts.length], ["Client", "Fall", 6]);
+assert.equal(book.contacts.find((c) => c.email === "z@x.org").name, "Zed Z");
+assert.equal(book.contacts.find((c) => c.email === "c@x.org").name, "Cy");
+assert.equal((await call("/api/link", { url: "https://evil.example/exec?key=1" })).status, 400);
+globalThis.fetch = async () => new Response('"Email","Name","Type"\n"new@x.org","New","Client"');
+r = await post("/api/link", { url: "https://script.google.com/macros/s/abc/exec?key=k1" }); assert.equal(r.added, 1);
+globalThis.fetch = async () => new Response("<html>sign in</html>");
+assert.equal((await call("/api/sync", {})).status, 502);
+assert.equal((await post("/api/contacts")).linked, true);
+// a designed message, confirmed by the link
+env.SHEET_URL = ""; await call("/api/login", { email: SENDER, password: DEMO_PASSWORD });
+env.DB.sql.prepare("DELETE FROM kv WHERE k = 'tries'").run();
+auth = "Bearer " + (await (await call("/api/login", { email: SENDER, password: DEMO_PASSWORD })).json()).token;
+globalThis.fetch = async () => new Response("");
+delivered.splice(0);
+const designed = '<!--html--><body><style>p{color:red}</style><h1>Hello</h1><p>Read <a style="x" href="https://example.org/p?a=1&amp;b=2">this page</a></p></body>';
+assert.equal((await call("/api/send", { subject: "Designed", body: designed, to: "q@example.org", address: "1 Test St" })).status, 200);
+const part = (m, type) => Buffer.from(m.split(type)[1].split("\r\n\r\n")[1].split("--part")[0], "base64").toString();
+assert(part(delivered[0].message, "text/html").includes('href="https://example.org/p?a=1&amp;b=2"') && !part(delivered[0].message, "text/html").includes("/o/"));
+const go = textOf(delivered[0].message).match(/open: (\S+)/)[1];
+delivered.splice(0);
+await handle(new Request(go, { method: "POST" }), env, (p) => (pending = p)); await pending;
+assert.equal(delivered.length, 1); assert.equal(delivered[0].to, "q@example.org");
+const mine = part(delivered[0].message, "text/html"), sid = mine.match(/\/c\/(\w+)\/0/)[1];
+assert(mine.includes("<h1>Hello</h1>") && mine.includes(".gif") && part(delivered[0].message, "text/plain").includes("this page (https://example.org/p?a=1&amp;b=2)".replace("&amp;", "&")));
+assert.equal((await call(`/c/${sid}/0`)).headers.get("location"), "https://example.org/p?a=1&b=2");
+// unsubscribe: opening asks, pressing (or one-click) blocks
+const unsub = delivered[0].message.match(/List-Unsubscribe: <([^>]+)>/)[1];
+assert(delivered[0].message.includes("List-Unsubscribe-Post: List-Unsubscribe=One-Click") && mine.includes(unsub));
+const blocked = () => env.DB.sql.prepare("SELECT COUNT(*) AS n FROM blocked WHERE email = 'q@example.org'").get().n;
+await handle(new Request(unsub), env); assert.equal(blocked(), 0);
+await handle(new Request(unsub, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click" }), env); assert.equal(blocked(), 1);
+// Google Contacts with the app password: everything once, then only changes
+const card = (n, e) => `<d:response><d:href>/c/${n}</d:href><d:propstat><d:prop><card:address-data>BEGIN:VCARD&#13;\nFN:${n}&#13;\nitem1.EMAIL;TYPE=INTERNET:${e}&#13;\nEND:VCARD&#13;\n</card:address-data></d:prop></d:propstat></d:response>`;
+const asked = [];
+env.fetch = async (u, o) => {
+  asked.push(o.body);
+  assert(u.startsWith("https://www.googleapis.com/carddav/v1/principals/sender%40example.org/") && o.headers.authorization === "Basic " + Buffer.from(SENDER + ":" + DEMO_PASSWORD).toString("base64"));
+  if (o.body.includes("sync-collection")) {
+    const first = o.body.includes("<d:sync-token></d:sync-token>");
+    return new Response(`<d:multistatus xmlns:d="DAV:">${first ? ["Gov", "Pat", "nobody-wanted"].map((n) => `<d:response><d:href>/c/${n}</d:href><d:propstat><d:prop><d:getetag>"1"</d:getetag></d:prop></d:propstat></d:response>`).join("") : ""}<d:sync-token>t1</d:sync-token></d:multistatus>`, { status: 207 });
+  }
+  return new Response(`<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">${card("Gov", "g@agency.gov") + card("Pat", "pat@home.net") + card("nobody-wanted", "n@x.org")}</d:multistatus>`, { status: 207 });
+};
+r = await post("/api/google", {}); assert.deepEqual([r.found, r.added], [2, 2]);
+book = await post("/api/contacts");
+const g = book.contacts.find((c) => c.email === "g@agency.gov");
+assert.deepEqual([g.type, g.lists.split("\n").sort()], ["Client", ["Agencies", "All", "Clients"]]);
+assert.equal(book.contacts.find((c) => c.email === "pat@home.net").lists, "All");
+r = await post("/api/google", {}); assert.equal(r.found, 0); assert.equal(asked.length, 3);
+env.fetch = async () => new Response("no", { status: 401 });
+assert.equal((await call("/api/google", {})).status, 502);
+assert((await post("/api/contacts")).googleError.includes("app password"));
 console.log("app tests passed");

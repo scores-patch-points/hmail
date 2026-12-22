@@ -28,7 +28,7 @@ export class Clock {
 export default {
   async fetch(req, env, ctx) {
     await prepared(env);
-    if (new URL(req.url).pathname.startsWith("/api/")) ctx.waitUntil(env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch("https://clock/"));
+    if (/^\/(api|approve)\//.test(new URL(req.url).pathname)) ctx.waitUntil(env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch("https://clock/"));
     return handle(req, withSocket(env), (p) => ctx.waitUntil(p));
   },
 };

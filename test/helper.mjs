@@ -1,6 +1,6 @@
 const root = new URL("..", import.meta.url).href.replace(/\/$/, "");
 import assert from "node:assert"; import { createHash, randomBytes } from "node:crypto";
-const { make } = await import(root + "/helper/worker.js");
+const { makeMailer } = await import(root + "/docs/make.mjs");
 const { PAGE } = await import(root + "/app/page.mjs");
 // The page's own puzzle solver against Node's SHA-256.
 const src = PAGE.slice(PAGE.indexOf("function solver()"), PAGE.indexOf("const solve = "));
@@ -12,12 +12,14 @@ for (let s = 0; s < 3; s++) { for (let i = 0; i < 50; i++) h = createHash("sha25
 assert.equal(sent.at(-1).checkpoints, Buffer.concat(want).toString("base64"));
 const calls = [];
 const fake = async (url, o) => { const p = url.split("/client/v4")[1]; calls.push(o.method + " " + p);
-  const result = p === "/provisioning/previews" ? { account: { id: "acc", apiToken: "SECRET-TOKEN" }, claim: { url: "https://dash.cloudflare.com/claim-preview?claimToken=z", expiresAt: "t" } }
+  if (p.endsWith("/scripts/hmail")) { const text = new TextDecoder().decode(o.body); assert(o.headers["content-type"].startsWith("multipart/form-data; boundary=") && text.includes('"main_module":"worker.js"') && text.includes('name="core.mjs"')); }
+  const result = p.endsWith("/challenge") ? { challengeToken: "c" } : p === "/provisioning/previews" ? { account: { id: "acc", apiToken: "SECRET-TOKEN" }, claim: { url: "https://dash.cloudflare.com/claim-preview?claimToken=z" } }
     : p.endsWith("/d1/database") ? { uuid: "db" } : p.endsWith("/workers/subdomain") ? { subdomain: "s" } : {};
   return Response.json({ success: true, result }); };
-assert.equal((await make({ email: "a@b.co" }, {}, fake)).status, 400);
-assert.equal(calls.length, 0);
-const res = await (await make({ email: "a@b.co", accept: true, challengeToken: "c", checkpoints: "x" }, { "worker.js": "x" }, fake, 1)).json();
+const { default: files } = await import(root + "/docs/bundle.mjs");
+const args = { email: "a@b.co", files, fetcher: fake, solve: async () => "x", pause: 1 };
+await assert.rejects(makeMailer(args)); assert.equal(calls.length, 0);
+const res = await makeMailer({ ...args, accept: true });
 assert.deepEqual([res.url, res.claim.includes("claimToken")], ["https://hmail.s.workers.dev", true]);
 assert(!JSON.stringify(res).includes("SECRET-TOKEN"));
 const { find, register } = await import(root + "/helper/worker.js");

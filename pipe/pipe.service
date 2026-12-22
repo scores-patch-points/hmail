@@ -1,0 +1,25 @@
+[Unit]
+Description=Blind pipe to Cloudflare's API (browser setup of a person's own inbox)
+After=network.target
+
+[Service]
+# its own throwaway user, nothing of the machine writable, and a hard ceiling on memory: other services on this machine come first
+DynamicUser=yes
+ExecStart=/usr/bin/env node /opt/pipe/server.mjs --port 8794 --origin https://scores-patch-points.github.io --origin https://foldbase.prometheoid.workers.dev --origin https://eodb.prometheoid.workers.dev
+Restart=always
+RestartSec=2
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

@@ -29,22 +29,35 @@ async function open(env, sealed) {
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await aes(env, "decrypt"), data));
 }
 
-export const linksIn = (body) => [...new Set(body.match(URLS) || [])];
+// A message from the visual editor starts with this mark; anything else is plain text as typed.
+const DESIGNED = "<!--html-->";
+const HREF = /(<a\b[^>]*?\shref=)(["'])(https?:\/\/[^"']+)\2/gi;
+const unamp = (u) => u.replace(/&amp;/g, "&");
+export const linksIn = (body) => [...new Set(body.startsWith(DESIGNED) ? [...body.matchAll(HREF)].map((m) => unamp(m[3])) : body.match(URLS) || [])];
 
-/** Plain text as typed, turned into this person's copy with tracked links and pixel. */
+const asText = (html) => html.replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, "").replace(/<a\b[^>]*?\shref=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1)")
+  .replace(/<\/(p|div|tr|h\d|li)>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+  .replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+
+/** This person's copy, with tracked links and pixel. Without a sendId (the review draft) nothing is tracked. */
 export function render(body, address, base, sendId, fromName) {
   const links = linksIn(body);
-  const footer = `${fromName}, ${address}\nTo stop these emails, reply "unsubscribe".`;
+  const who = `${fromName}, ${address}`;
+  const stop = sendId ? `${base}/u/${sendId}` : null; // each person's own unsubscribe page
+  const footer = `${who}\n${stop ? "Unsubscribe: " + stop : "Each person gets their own unsubscribe link here."}`;
+  const tracked = (u) => (sendId ? `${base}/c/${sendId}/${links.indexOf(u)}` : esc(u));
+  const end = `<p style="font-size:12px;color:#777">${esc(who)}<br>${stop ? `<a href="${stop}" style="color:#777">Unsubscribe</a>` : "Each person gets their own unsubscribe link here."}</p>` + (sendId ? `<img src="${base}/o/${sendId}.gif" width="1" height="1" alt="">` : "");
+  if (body.startsWith(DESIGNED)) {
+    const html = body.slice(DESIGNED.length).replace(HREF, (m, before, quote, u) => before + quote + tracked(unamp(u)) + quote);
+    return { unsubscribe: stop, text: asText(body) + "\n\n" + footer, html: html.includes("</body>") ? html.replace("</body>", () => end + "</body>") : html + end };
+  }
   let html = "", last = 0;
   for (const m of body.matchAll(URLS)) {
-    html += esc(body.slice(last, m.index)) + `<a href="${base}/c/${sendId}/${links.indexOf(m[0])}">${esc(m[0])}</a>`;
+    html += esc(body.slice(last, m.index)) + `<a href="${tracked(m[0])}">${esc(m[0])}</a>`;
     last = m.index + m[0].length;
   }
   html += esc(body.slice(last));
-  return {
-    text: body + "\n\n" + footer,
-    html: `<div>${html.replace(/\n/g, "<br>")}</div><p style="font-size:12px;color:#777">${esc(footer).replace(/\n/g, "<br>")}</p><img src="${base}/o/${sendId}.gif" width="1" height="1" alt="">`,
-  };
+  return { unsubscribe: stop, text: body + "\n\n" + footer, html: `<div>${html.replace(/\n/g, "<br>")}</div>` + end };
 }
 
 const sentToday = async (env) =>
@@ -54,6 +67,7 @@ const sentToday = async (env) =>
 export async function tick(env) {
   const campaign = await q(env, "SELECT * FROM campaigns WHERE status = 'sending' LIMIT 1").first();
   if (campaign) await sendBatch(env, campaign);
+  await syncSheet(env).catch(() => {}); // the Refresh button reports what went wrong
   await copyToSheet(env);
 }
 
@@ -118,6 +132,180 @@ export async function copyToSheet(env) {
   if (events.length) await set(env, "copied", String(events.at(-1).seq));
 }
 
+/** One person, however the address was typed. Gmail ignores dots and anything after "+". */
+export function emailKey(email) {
+  const [name, domain] = email.trim().toLowerCase().split("@");
+  return domain === "gmail.com" || domain === "googlemail.com" ? name.split("+")[0].replace(/\./g, "") + "@gmail.com" : name + "@" + domain;
+}
+
+/** Rows of a CSV file, or of cells pasted from a spreadsheet. */
+function table(text) {
+  const sep = text.split("\n")[0].includes("\t") ? "\t" : ",";
+  const rows = [[""]];
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i], row = rows.at(-1);
+    if (quoted) {
+      if (ch !== '"') row[row.length - 1] += ch;
+      else if (text[i + 1] === '"') row[row.length - 1] += text[++i];
+      else quoted = false;
+    } else if (ch === '"' && !row.at(-1)) quoted = true;
+    else if (ch === sep) row.push("");
+    else if (ch === "\n") rows.push([""]);
+    else if (ch !== "\r") row[row.length - 1] += ch;
+  }
+  return rows;
+}
+
+/** People from our sheet, a Google Contacts export, or a plain pasted list; one entry each. */
+export function parseContacts(text, exclude) {
+  const rows = table(String(text).replace(/^\ufeff/, ""));
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  const emails = head.flatMap((h, i) => (/^(e-?mail( address)?|e-mail \d - value)$/.test(h) ? [i] : []));
+  const col = (...names) => head.findIndex((h) => names.includes(h));
+  const full = col("name"), first = col("first name", "given name"), last = col("last name", "family name"), type = col("type");
+  const skip = exclude && new RegExp(exclude, "i");
+  const people = new Map();
+  for (const r of emails.length ? rows.slice(1) : rows) {
+    const cell = (i) => (i < 0 ? "" : (r[i] || "").trim());
+    const line = r.join(" ");
+    const found = (emails.length ? emails.map(cell).join(" ") : line).match(/[^\s@,;<>:"]+@[^\s@,;<>:"]+\.[^\s@,;<>:"]+/g) || [];
+    const name = emails.length ? cell(full) || [cell(first), cell(last)].join(" ").trim()
+      : found.length === 1 ? line.replace(found[0], "").replace(/[<>",;]/g, " ").replace(/\s+/g, " ").trim() : "";
+    for (const email of found.map((e) => e.toLowerCase())) {
+      if (skip && skip.test(email + " " + name)) continue;
+      const key = emailKey(email), had = people.get(key);
+      people.set(key, { key, email: had?.email || email, name: had?.name || name, type: had?.type || (emails.length ? cell(type) : "") });
+    }
+  }
+  return [...people.values()];
+}
+
+async function addContacts(env, text) {
+  const people = parseContacts(text, env.EXCLUDE);
+  const count = async () => (await q(env, "SELECT COUNT(*) AS n FROM contacts").first()).n;
+  const before = await count();
+  // One statement for everyone, as with sends.
+  if (people.length) await q(env, `INSERT INTO contacts (key, email, name, type)
+    SELECT json_extract(value, '$.key'), json_extract(value, '$.email'), json_extract(value, '$.name'), json_extract(value, '$.type') FROM json_each(?) WHERE true
+    ON CONFLICT(key) DO UPDATE SET name = CASE WHEN excluded.name != '' THEN excluded.name ELSE contacts.name END,
+      type = CASE WHEN excluded.type != '' THEN excluded.type ELSE contacts.type END`, JSON.stringify(people)).run();
+  return { found: people.length, added: (await count()) - before };
+}
+
+// The link made by the script in the sheet; nothing else is fetched.
+const SHEET_LINK = /^https:\/\/script\.google\.com\/(a\/)?macros\/[^\s]+\/exec\?key=\w+$/;
+
+async function syncSheet(env) {
+  const link = await get(env, "contacts_link");
+  if (!link) return null;
+  const text = await (await fetch(link)).text();
+  if (!/^\ufeff?"?email"?,/i.test(text)) throw new Error("The sheet did not answer with contacts. Check the link and its access setting.");
+  const out = await addContacts(env, text);
+  await set(env, "contacts_synced", now());
+  return out;
+}
+
+// Nothing goes to a list until someone has read the draft in their inbox and said so.
+const discard = (env) => env.DB.batch([
+  q(env, "DELETE FROM sends WHERE campaign IN (SELECT id FROM campaigns WHERE status = 'review')"),
+  q(env, "DELETE FROM reviews"),
+  q(env, "DELETE FROM campaigns WHERE status = 'review'"),
+]);
+
+async function release(env, id, later) {
+  if (await q(env, "SELECT 1 FROM campaigns WHERE status = 'sending'").first()) return "A campaign is still sending. Try again when it finishes.";
+  const out = await q(env, "UPDATE campaigns SET status = 'sending' WHERE id = ? AND status = 'review' RETURNING id", id).first();
+  if (!out) return "That draft is no longer waiting.";
+  await q(env, "DELETE FROM reviews WHERE campaign = ?", id).run();
+  later(tick(env));
+  return "";
+}
+
+const small = (inner) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>hmail</title><body style="font:16px system-ui;max-width:420px;margin:15vh auto;padding:0 20px">${inner}`,
+  { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } });
+
+/** The unsubscribe link. Mail apps post to it for one-click; a person opening it is asked first. */
+async function unsubscribePage(req, env, id) {
+  const row = await q(env, "SELECT email FROM sends WHERE id = ?", id || "").first();
+  if (!row) return small("<p>That link is not valid. Reply to the email with the word unsubscribe.</p>");
+  if (req.method !== "POST") return small(`<h2>Unsubscribe</h2><p>Stop emails to ${esc(row.email)}?</p><form method="post"><button style="font:inherit;padding:10px 18px">Unsubscribe</button></form>`);
+  await q(env, "INSERT OR IGNORE INTO blocked (email) VALUES (?)", row.email).run();
+  return small("<p>You are unsubscribed.</p>");
+}
+
+/** The link in the draft. Opening it only asks: mail scanners open links, so sending takes a press of the button. */
+async function approvePage(req, env, id, link, later) {
+  const row = await q(env, "SELECT c.subject, (SELECT COUNT(*) FROM sends s WHERE s.campaign = c.id) AS n FROM reviews r JOIN campaigns c ON c.id = r.campaign WHERE r.campaign = ? AND r.link = ?", id || "", link || "").first();
+  if (!row) return small("<p>That draft is no longer waiting. Nothing was sent by opening this page.</p>");
+  if (req.method !== "POST") return small(`<h2>${esc(row.subject)}</h2><p>Send to ${row.n} people?</p><form method="post"><button style="font:inherit;padding:10px 18px">I reviewed it. Send.</button></form>`);
+  const problem = await release(env, id, later);
+  return small(`<p>${problem || "Sending has started."}</p>`);
+}
+
+// Google Contacts, read over CardDAV with the same app password. Only what changed since last time is fetched.
+const xml = (s) => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/&#(x?)([0-9a-f]+);/gi, (m, x, n) => String.fromCharCode(parseInt(n, x ? 16 : 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+const tags = (text, name) => [...text.matchAll(new RegExp("<(?:[\\w-]+:)?" + name + "\\b[^>]*?(?<!/)>([\\s\\S]*?)</(?:[\\w-]+:)?" + name + ">", "gi"))].map((m) => m[1]);
+
+export function peopleInCards(cards) {
+  const cell = (v) => '"' + v.replace(/"/g, '""') + '"';
+  const rows = [];
+  for (const card of cards) {
+    const lines = card.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
+    const value = (line) => line.slice(line.indexOf(":") + 1).replace(/\\([,;\\])/g, "$1").trim();
+    const name = lines.find((l) => /^FN[;:]/i.test(l));
+    for (const l of lines) if (/^([\w-]+\.)?EMAIL[;:]/i.test(l)) rows.push(cell(value(l)) + "," + cell(name ? value(name) : ""));
+  }
+  return rows;
+}
+
+async function readGoogle(env) {
+  const sealed = await get(env, "password");
+  if (!sealed) throw new Error("Sign in again to check Google Contacts.");
+  const book = `https://www.googleapis.com/carddav/v1/principals/${encodeURIComponent(env.SENDER)}/lists/default/`;
+  const authorization = "Basic " + b64(new TextEncoder().encode(env.SENDER + ":" + (await open(env, sealed))));
+  const report = async (body) => {
+    const r = await (env.fetch || fetch)(book, { method: "REPORT", headers: { authorization, "content-type": "application/xml; charset=utf-8", depth: "1" }, body });
+    return { status: r.status, text: await r.text() };
+  };
+  const changes = (since) => report(`<?xml version="1.0"?><d:sync-collection xmlns:d="DAV:"><d:sync-token>${esc(since)}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`);
+  const since = (await get(env, "contacts_token")) || "";
+  let res = await changes(since);
+  if (since && res.status >= 400 && res.status !== 401) res = await changes(""); // an old marker: read everything again
+  if (res.status !== 207) throw new Error(res.status === 401 ? "Google did not accept the app password for contacts." : "Google Contacts answered " + res.status + ".");
+  const changed = tags(res.text, "response").filter((r) => /getetag/i.test(r) && !/ 404 /.test(r)).map((r) => tags(r, "href")[0]).filter((h) => h && !h.endsWith("/"));
+  const cards = [];
+  for (let i = 0; i < changed.length; i += 200) {
+    const got = await report(`<?xml version="1.0"?><c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><c:address-data/></d:prop>${changed.slice(i, i + 200).map((h) => `<d:href>${h}</d:href>`).join("")}</c:addressbook-multiget>`);
+    if (got.status !== 207) throw new Error("Google Contacts answered " + got.status + ".");
+    cards.push(...tags(got.text, "address-data").map(xml));
+  }
+  return { cards, token: xml(tags(res.text, "sync-token").at(-1) || "") };
+}
+
+async function syncGoogle(env) {
+  const { cards, token: next } = await readGoogle(env);
+  const known = new Set((await q(env, "SELECT key FROM contacts").all()).results.map((r) => r.key));
+  const csv = ["Email,Name", ...peopleInCards(cards)].join("\n");
+  const fresh = parseContacts(csv, env.EXCLUDE).filter((p) => !known.has(p.key));
+  const out = await addContacts(env, csv);
+  // New people join the lists by the same rules as the first load. People already here are left as they are.
+  if (fresh.length) {
+    const keys = JSON.stringify(fresh.map((p) => p.key));
+    const mine = "key IN (SELECT value FROM json_each(?))";
+    await env.DB.batch([
+      q(env, `UPDATE contacts SET type = 'Client' WHERE type = '' AND email LIKE '%.gov' AND ${mine}`, keys),
+      q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'All', key FROM contacts WHERE ${mine}`, keys),
+      q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Clients', key FROM contacts WHERE type = 'Client' AND ${mine}`, keys),
+      q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Agencies', key FROM contacts WHERE (email LIKE '%.gov' OR email LIKE '%.us' OR email LIKE '%.state.%') AND ${mine}`, keys),
+    ]);
+  }
+  if (next) await set(env, "contacts_token", next);
+  await set(env, "google_checked", now());
+  await unset(env, "google_error");
+  return out;
+}
+
 async function signedIn(env, req) {
   const t = req.headers.get("authorization")?.match(/^Bearer ([a-f0-9]+)$/)?.[1];
   return !!t && (await get(env, "session")) === (await hash(t));
@@ -172,6 +360,9 @@ async function route(req, env, later) {
     return Response.redirect(link, 302);
   }
 
+  if (a === "approve") return approvePage(req, env, b, c, later);
+  if (a === "u") return unsubscribePage(req, env, b);
+
   if (url.pathname === "/") {
     return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY", "referrer-policy": "no-referrer" } });
   }
@@ -185,12 +376,46 @@ async function route(req, env, later) {
       sender: env.SENDER, cap: DAILY_CAP, today: await sentToday(env),
       address: await get(env, "address"), error: await get(env, "error"),
       sheet: env.SHEET_PAGE || null,
-      campaigns: (await q(env, CAMPAIGNS).all()).results,
+      campaigns: (await q(env, CAMPAIGNS).all()).results.filter((c) => c.status !== "review"),
+      review: await q(env, "SELECT c.id, c.subject, (SELECT COUNT(*) FROM sends s WHERE s.campaign = c.id) AS total FROM campaigns c WHERE c.status = 'review'").first(),
       blocked: (await q(env, "SELECT email FROM blocked ORDER BY email").all()).results.map((r) => r.email),
+    });
+  }
+  if (b === "contacts") {
+    return json({
+      contacts: (await q(env, `SELECT c.email, c.name, c.type, c.email IN (SELECT email FROM blocked) AS blocked,
+        (SELECT group_concat(list, char(10)) FROM members m WHERE m.key = c.key) AS lists FROM contacts c ORDER BY c.email`).all()).results,
+      linked: !!(await get(env, "contacts_link")), synced: await get(env, "contacts_synced"),
+      google: await get(env, "google_checked"), googleError: await get(env, "google_error"),
     });
   }
   if (req.method !== "POST") return json({ error: "Not found" }, 404);
   const body = await req.json();
+
+  if (b === "google") {
+    try { return json({ ok: true, ...(await syncGoogle(env)) }); }
+    catch (e) { await set(env, "google_error", e.message); return json({ error: e.message }, 502); }
+  }
+  if (b === "import") return json({ ok: true, ...(await addContacts(env, body.text || "")) });
+  if (b === "link" || b === "sync") {
+    if (b === "link") {
+      const link = String(body.url || "").trim();
+      if (!link) { await unset(env, "contacts_link"); return json({ ok: true }); }
+      if (!SHEET_LINK.test(link)) return json({ error: "Paste the web app link, ending in /exec?key=..." }, 400);
+      await set(env, "contacts_link", link);
+    }
+    try { return json({ ok: true, ...(await syncSheet(env)) }); }
+    catch (e) { return json({ error: e.message }, 502); }
+  }
+  if (b === "list") {
+    const name = String(body.name || "").trim();
+    if (!name || /[\r\n]/.test(name)) return json({ error: "Name the list." }, 400);
+    const keys = JSON.stringify((body.emails || []).map((e) => emailKey(String(e))));
+    await (body.remove
+      ? q(env, "DELETE FROM members WHERE list = ? AND key IN (SELECT value FROM json_each(?))", name, keys)
+      : q(env, "INSERT OR IGNORE INTO members (list, key) SELECT ?, value FROM json_each(?) WHERE value IN (SELECT key FROM contacts)", name, keys)).run();
+    return json({ ok: true });
+  }
 
   if (b === "logout") {
     await unset(env, "session");
@@ -201,6 +426,21 @@ async function route(req, env, later) {
     const emails = String(body.emails).toLowerCase().split(/[\s,;]+/).filter((e) => EMAIL.test(e));
     if (emails.length) await env.DB.batch(emails.map((e) => q(env, "INSERT OR IGNORE INTO blocked (email) VALUES (?)", e)));
     return json({ ok: true, added: emails.length });
+  }
+  if (b === "discard") {
+    await discard(env);
+    return json({ ok: true });
+  }
+  if (b === "approve") {
+    const row = await q(env, "SELECT code, tries FROM reviews WHERE campaign = ?", String(body.id || "")).first();
+    if (!row) return json({ error: "That draft is no longer waiting." }, 404);
+    if (String(body.code || "").trim() !== row.code) {
+      if (row.tries >= 4) { await discard(env); return json({ error: "Too many wrong codes. The draft was discarded." }, 429); }
+      await q(env, "UPDATE reviews SET tries = tries + 1 WHERE campaign = ?", String(body.id)).run();
+      return json({ error: "That is not the code in the draft." }, 400);
+    }
+    const problem = await release(env, String(body.id), later);
+    return problem ? json({ error: problem }, 409) : json({ ok: true });
   }
   if (b === "stop") {
     await q(env, "UPDATE campaigns SET status = 'stopped' WHERE status = 'sending'").run();
@@ -226,13 +466,26 @@ async function route(req, env, later) {
     const blocked = new Set((await q(env, "SELECT email FROM blocked").all()).results.map((r) => r.email));
     const to = [...new Set(String(body.to || "").toLowerCase().split(/[\s,;<>]+/).filter((e) => EMAIL.test(e) && !blocked.has(e)))];
     if (!to.length) return json({ error: "No usable addresses in the list." }, 400);
-    const id = token();
+    await discard(env); // one draft waits at a time
+    const id = token(), link = token(), code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
     await env.DB.batch([
-      q(env, "INSERT INTO campaigns (id, subject, body, created, status) VALUES (?, ?, ?, ?, 'sending')", id, subject, text, now()),
+      q(env, "INSERT INTO campaigns (id, subject, body, created, status) VALUES (?, ?, ?, ?, 'review')", id, subject, text, now()),
       // One statement for everyone: Cloudflare limits how many a request may run.
       q(env, "INSERT INTO sends (id, campaign, email, status) SELECT lower(hex(randomblob(16))), ?, value, 'queued' FROM json_each(?)", id, JSON.stringify(to)),
+      q(env, "INSERT INTO reviews (campaign, code, link, tries) VALUES (?, ?, ?, 0)", id, code, link),
     ]);
-    later(tick(env));
+    const fromName = env.FROM_NAME || env.SENDER, approve = `${url.origin}/approve/${id}/${link}`;
+    const draft = render(text, address, url.origin, null, fromName);
+    const note = `NOT SENT YET. This goes to ${to.length} people after you confirm it.\nYour code: ${code}\nType it in hmail, or open: ${approve}`;
+    const banner = `<div style="background:#fff4e5;border:1px solid #f3c27a;padding:12px;font:15px system-ui">NOT SENT YET. This goes to ${to.length} people after you confirm it.<br>Your code: <b>${code}</b><br>Type it in hmail, or <a href="${approve}">open the confirm page</a>.</div>`;
+    try {
+      const session = await smtpSession(await env.openSocket(), env.SENDER, await open(env, await get(env, "password")));
+      await session.send(env.SENDER, buildMessage({ from: env.SENDER, fromName, to: env.SENDER, subject: "[Review] " + subject, text: note + "\n\n" + draft.text, html: banner + draft.html }));
+      await session.quit();
+    } catch (e) {
+      await discard(env);
+      return json({ error: "Could not send you the draft: " + e.message }, 502);
+    }
     return json({ ok: true, count: to.length });
   }
   return json({ error: "Not found" }, 404);

@@ -49,14 +49,15 @@ export async function smtpSession(socket, user, password) {
   };
 }
 
-export function buildMessage({ from, fromName, to, subject, text, html }) {
-  if (/[\r\n]/.test(from + to + subject + fromName)) throw new Rejected("Line break in a header");
+export function buildMessage({ from, fromName, to, subject, text, html, unsubscribe }) {
+  if (/[\r\n]/.test(from + to + subject + fromName + (unsubscribe || ""))) throw new Rejected("Line break in a header");
   const part = (type, body) => `--part\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap(body)}\r\n`;
   return [
     `From: ${fromName && fromName !== from ? header(fromName) + " " : ""}<${from}>`, `To: <${to}>`, `Subject: ${header(subject)}`,
     `Date: ${new Date().toUTCString().replace("GMT", "+0000")}`,
     `Message-ID: <${crypto.randomUUID()}@${from.split("@")[1]}>`,
-    `List-Unsubscribe: <mailto:${from}?subject=unsubscribe>`,
+    `List-Unsubscribe: ${unsubscribe ? `<${unsubscribe}>, ` : ""}<mailto:${from}?subject=unsubscribe>`,
+    ...(unsubscribe ? ["List-Unsubscribe-Post: List-Unsubscribe=One-Click"] : []),
     "MIME-Version: 1.0", 'Content-Type: multipart/alternative; boundary="part"', "",
     part("text/plain", text) + part("text/html", html) + "--part--",
   ].join("\r\n");
