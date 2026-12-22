@@ -95,15 +95,47 @@ const solve = (challenge, progress) => new Promise((ok, fail) => {
 const HELPER = window.HELPER || "https://hmail-setup.fragrant-deposit.workers.dev"; // the setup helper's address, filled in when it is published
 const helper = async (path, body) => (await fetch(HELPER + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) })).json();
 
-// First visit: one button makes a mailer.
-function connect(message) {
+// The website's first screen: sign in with email and app password. The mailer is found by email.
+function start(message) {
   clearTimeout(timer);
+  const known = localStorage.getItem("email") || "";
+  const who = el("input", { type: "email", autocomplete: "username", required: "", value: known });
+  const password = el("input", { type: "password", autocomplete: "current-password", required: "" });
+  const status = el("p", { role: "alert" }, message || "");
+  const address = el("input", { type: "url", placeholder: "https://hmail.yourname.workers.dev" });
+  const addressBox = el("div", {}, el("label", {}, "No mailer found for this email. If you have one, paste its address once", address));
+  addressBox.hidden = true;
+  const signIn = el("form", { class: "card login" }, el("h2", {}, icon("lock-key"), " Sign in"),
+    el("label", {}, "Email", who), el("label", {}, "Google app password", password), addressBox,
+    el("button", { class: "primary" }, icon("sign-in"), "Sign in"), status,
+    el("p", { class: "row" }, link("https://myaccount.google.com/apppasswords", "key", "Get an app password")));
+  signIn.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mail = who.value.trim().toLowerCase();
+    status.textContent = "Finding your mailer...";
+    try {
+      const found = (await helper("/find", { email: mail }).catch(() => ({}))).url;
+      let target = address.value.trim() || found || (mail === known ? server : "");
+      if (!target) { addressBox.hidden = false; newBox.open = true; return (status.textContent = "Paste its address, or make one below."); }
+      const url = new URL(target);
+      if (url.protocol !== "https:" && url.hostname !== "localhost") return (status.textContent = "The address must start with https.");
+      server = url.origin;
+      status.textContent = "Checking with Google...";
+      const r = await api("login", { email: mail, password: password.value });
+      if (!r.ok) return (status.textContent = r.error);
+      localStorage.setItem("server", server);
+      localStorage.setItem("email", mail);
+      // Remember it for this email, so any other browser only needs the sign-in.
+      if (server !== found) await helper("/register", { email: mail, password: password.value, url: server }).catch(() => {});
+      load();
+    } catch { addressBox.hidden = false; newBox.open = true; status.textContent = "Could not reach your mailer."; }
+  });
   const email = el("input", { type: "email", placeholder: "you@yourdomain.com", required: "" });
   const name = el("input", { placeholder: "Your organization" });
   const accept = el("input", { type: "checkbox", required: "", style: "width:auto;margin-right:8px" });
-  const out = el("p", { role: "status" }, message || "");
+  const out = el("p", { role: "status" });
   const go = el("button", { class: "primary" }, icon("magic-wand"), "Make my mailer");
-  const form = el("form", { class: "card" }, el("h2", {}, "Send email to a lot of people, free"),
+  const form = el("form", {}, el("h2", {}, "Send email to a lot of people, free"),
     el("label", {}, "Your Gmail or work email", email), el("label", {}, "Name people will see", name),
     el("p", {}, el("label", {}, accept, "I accept Cloudflare's ", link("https://www.cloudflare.com/terms/", "file-text", "Terms", ""), " and ", link("https://www.cloudflare.com/privacypolicy/", "lock", "Privacy Policy", ""))),
     go, out);
@@ -120,21 +152,15 @@ function connect(message) {
       if (made.error) { if (made.claim) out.after(link(made.claim, "key", "Claim the account anyway")); throw new Error(made.error); }
       server = made.url;
       localStorage.setItem("server", server);
+      localStorage.setItem("email", email.value.trim().toLowerCase());
       claimStep(made);
     } catch (err) {
       out.textContent = err.message;
       go.disabled = false;
     }
   });
-  const address = el("input", { type: "url", placeholder: "https://hmail.yourname.workers.dev" });
-  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), form,
-    el("details", { class: "card" }, el("summary", {}, "I already have a mailer"), el("label", {}, "Its address", address),
-      button("arrow-right", "Open it", () => {
-        let url;
-        try { url = new URL(address.value.trim()); } catch { return; }
-        if (url.protocol !== "https:" && url.hostname !== "localhost") return;
-        server = url.origin; localStorage.setItem("server", server); load();
-      })));
+  const newBox = el("details", { class: "card" }, el("summary", {}, "New here? Make my mailer"), form);
+  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), signIn, newBox);
 }
 
 function claimStep(made) {
@@ -144,7 +170,7 @@ function claimStep(made) {
       link(made.claim, "hand-pointing", "Claim my mailer", "btn primary")),
     el("div", { class: "card" }, el("h2", {}, "2. Get an app password"),
       el("p", { class: "row" }, link("https://myaccount.google.com/signinoptions/two-step-verification", "shield-check", "Turn on 2-Step Verification"), link("https://myaccount.google.com/apppasswords", "key", "Create app password"))),
-    el("div", { class: "card" }, el("h2", {}, "3. Sign in"), el("p", { class: "mute" }, "Your mailer's address: " + server), button("arrow-right", "I claimed it, sign in", load, "primary")));
+    el("div", { class: "card" }, el("h2", {}, "3. Sign in"), el("p", { class: "mute" }, "Your mailer's address: " + server), button("arrow-right", "I claimed it, sign in", () => start(), "primary")));
 }
 
 let view = "home", timer;
@@ -173,7 +199,6 @@ function login(sender, message) {
     r.ok ? load() : (out.textContent = r.error);
   });
   app.replaceChildren(form);
-  if (!hosted) form.append(el("p", { class: "mute" }, "Mailer address: " + server + " "), button("arrows-left-right", "Use a different mailer", () => { server = ""; localStorage.removeItem("server"); connect(); }));
 }
 
 const pct = (n, d) => (d ? Math.round((100 * n) / d) + "%" : "-");
@@ -235,10 +260,10 @@ function compose(s) {
 
 async function load() {
   clearTimeout(timer);
-  if (!hosted && !server) return connect();
+  if (!hosted && !server) return start();
   let s;
-  try { s = await api("state"); } catch { return hosted ? undefined : connect("Could not reach a mailer at that address."); }
-  if (s.status === 401) return login(s.sender);
+  try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
+  if (s.status === 401) return hosted ? login(s.sender) : start();
   if (view === "new") return compose(s);
   home(s);
   timer = setTimeout(() => { if (!document.activeElement.matches("textarea")) load(); }, 15000);
