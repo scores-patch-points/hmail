@@ -526,6 +526,17 @@ function contacts(d, s) {
   file.addEventListener("change", async () => file.files[0] && added(await api("import", { text: await file.files[0].text() })));
   const adding = el("div", { class: "card", hidden: "" }, el("h2", {}, icon("user-plus"), " Add people"), file, box,
     button("plus", "Add", async () => added(await api("import", { text: box.value })), "primary"));
+  const token = el("input", { type: "password", placeholder: "Private Integration token", "aria-label": "HighLevel token", autocomplete: "off" }), place = el("input", { placeholder: "Location ID", "aria-label": "HighLevel location ID" });
+  const pull = async (first) => {
+    let added = 0, r = await api("highlevel", first || {});
+    while (r.ok && r.more) { added += r.added; await new Promise((done) => setTimeout(done, 1000)); r = await api("highlevel", {}); }
+    say(r.ok ? "HighLevel: " + (added + r.added) + " new people." : r.error);
+  };
+  adding.append(el("h3", {}, "HighLevel"), ...(s.highlevel ? [
+    el("p", { class: "mute" }, "Connected. Contacts are copied in from HighLevel; nothing is written back to it."),
+    el("div", { class: "row" }, button("arrows-clockwise", "Copy contacts now", () => pull()), button("plugs", "Disconnect", async () => { await api("highlevel", { disconnect: true }); load(); }, "plain"))] : [
+    el("p", { class: "mute" }, "In HighLevel, open Settings, Private Integrations, create one that may read contacts, and paste its token and your location ID here."),
+    el("div", { class: "row" }, token, place, button("plugs-connected", "Connect", () => pull({ token: token.value, location: place.value })))]));
   const block = el("textarea", { rows: "2", placeholder: "Addresses to never email" });
   page([["Contacts"]],
     el("header", {}, el("h1", {}, icon("address-book"), "Contacts"), button("user-plus", "Add people", () => { adding.hidden = !adding.hidden; })),

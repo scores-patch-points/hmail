@@ -25,3 +25,22 @@ export async function segment(head, body) {
 
 /** the trace entries of segments, oldest first */
 export const traceEntries = (texts) => texts.flatMap((t) => t.split("\n").filter(Boolean).map((l) => JSON.parse(l))).filter((e) => e.kind === "trace");
+
+/** Checks every id and every link. Says how far the record can be trusted, and where it stops matching. */
+export async function verify(texts, head) {
+  const broken = [], good = [];
+  let last = null;
+  for (const [i, t] of texts.entries()) {
+    for (const line of t.split("\n").filter(Boolean)) {
+      let e;
+      try { e = JSON.parse(line); } catch { broken.push(`segment ${i + 1}: unreadable line`); return { broken, good, last }; }
+      const { id, ...rest } = e;
+      if (hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(rest)))) !== id) { broken.push(`segment ${i + 1}: an entry was altered`); return { broken, good, last }; }
+      if ((e.seen[0] || null) !== last) { broken.push(`segment ${i + 1}: something before it is missing or out of order`); return { broken, good, last }; }
+      good.push(e);
+      last = id;
+    }
+  }
+  if (head && last !== head) broken.push("the newest part is missing");
+  return { broken, good, last };
+}

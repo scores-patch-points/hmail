@@ -12,7 +12,7 @@ const prepared = (env) => (ready ||= env.DB.batch(SCHEMA.split(";").map((s) => s
 // Reading mail takes more time than an ordinary request is given, so the clock does it.
 const readsMail = (req) => {
   const path = new URL(req.url).pathname;
-  return req.method === "POST" ? path === "/api/history" : req.method === "GET" && (path === "/api/person" || path === "/api/mail");
+  return req.method === "POST" ? path === "/api/history" : req.method === "GET" && (path === "/api/person" || path === "/api/mail" || path === "/api/record");
 };
 
 // The 10-minute timer. A Durable Object alarm, because temporary accounts allow no cron timers.
@@ -24,7 +24,10 @@ export class Clock {
   async fetch(req) {
     if (readsMail(req)) { // a second instance does this, so it never holds up the sending and starts no timer
       await prepared(this.env);
-      return handle(req, withSocket(this.env), () => {});
+      // Two history reads at once would fork the record, so they take turns.
+      const run = () => handle(req, withSocket(this.env), () => {});
+      if (req.method !== "POST") return run();
+      return (this.turn = (this.turn || Promise.resolve()).then(run, run));
     }
     if ((await this.state.storage.getAlarm()) === null) await this.state.storage.setAlarm(Date.now() + 600000);
     return new Response("ok");

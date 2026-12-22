@@ -208,6 +208,34 @@ const back = (await post("/api/contacts")).contacts.find((c) => c.email === "bac
 assert.equal(back.talks, 1); assert(back.heard.startsWith("2026-12-02"), back.heard); assert.equal(back.waiting, true);
 await post("/api/history", { now: true });
 assert.equal((await post("/api/contacts")).contacts.find((c) => c.email === "back@agency.gov").talks, 1, "reading twice must not count twice");
+// The record checks out, and tampering with it is caught.
+const sound = await (await call("/api/record")).json();
+assert.deepEqual([sound.ok, sound.segments], [true, 1], JSON.stringify(sound));
+{
+  const { segment, verify } = await import(root + "/app/history.mjs");
+  const a = await segment(null, { cursor: {}, traces: [] }), b = await segment(a.head, { cursor: {}, traces: [] }), c = await segment(b.head, { cursor: {}, traces: [] });
+  assert.deepEqual((await verify([a.text, b.text, c.text], c.head)).broken, []);
+  assert.match((await verify([a.text, c.text], c.head)).broken[0], /missing/);
+  assert.match((await verify([a.text, b.text], c.head)).broken[0], /newest/);
+  assert.match((await verify([a.text.replace('"by":"hmail"', '"by":"other"'), b.text], b.head)).broken[0], /altered/);
+}
+// HighLevel: pages of contacts come in, unsubscribes are honoured, a bad token is not kept.
+const before = globalThis.fetch;
+globalThis.fetch = async (u, o) => {
+  if (o.headers.Authorization !== "Bearer made-up-token") return new Response("{}", { status: 401 });
+  const second = new URL(u).searchParams.get("startAfterId");
+  const contacts = second ? [{ id: "z", email: "last@crm.org", contactName: "Last One" }] : Array.from({ length: 100 }, (_, i) => ({ id: "c" + i, email: "p" + i + "@crm.org", firstName: "P", lastName: String(i), dateAdded: "2026-01-01T00:00:00Z", ...(i === 0 ? { dndSettings: { Email: { status: "active" } } } : {}) }));
+  return new Response(JSON.stringify({ contacts }));
+};
+assert((await post("/api/highlevel", { token: "wrong", location: "L" })).error);
+assert.equal((await post("/api/state")).highlevel, null);
+const first = await post("/api/highlevel", { token: "made-up-token", location: "L" });
+assert.deepEqual([first.ok, first.more, first.added], [true, true, 100], JSON.stringify(first));
+const rest = await post("/api/highlevel", {});
+assert.deepEqual([rest.more, rest.added], [false, 1]);
+const crm = (await post("/api/contacts")).contacts.filter((c) => (c.lists || "").includes("HighLevel"));
+assert.equal(crm.length, 101); assert.equal(!!crm.find((c) => c.email === "p0@crm.org").blocked, true);
+globalThis.fetch = before;
 if (process.env.KEEP_SEGMENTS) {
   const { segment } = await import(root + "/app/history.mjs");
   const one = await segment(null, { cursor: {}, traces: [["a@b.gov", "bounce", "2026-12-01T00:00:00Z", 1]] }), two = await segment(one.head, { cursor: {}, traces: [] });

@@ -1,5 +1,6 @@
-import { sentLastDay, readHistory, saveSegment, readSegments, mailWith, oneMessage } from "./imap.mjs";
-import { segment, traceEntries } from "./history.mjs";
+import { sentLastDay, readHistory, saveSegment, readSegments, mailWith, oneMessage, appendLimit } from "./imap.mjs";
+import { contactsPage } from "./highlevel.mjs";
+import { segment, verify } from "./history.mjs";
 import { judge } from "./health.mjs";
 import { smtpSession, buildMessage, Rejected } from "./smtp.mjs";
 import { PAGE } from "./page.mjs";
@@ -141,7 +142,7 @@ async function scanHistory(env, asked) {
       if (!cursor) { // a fresh database: take the record back out of the mailbox rather than reading everything again
         const texts = [];
         for (const data of await readSegments(await env.openImap(), env.SENDER, password)) texts.push(await open(env, data));
-        for (const e of traceEntries(texts).sort((x, y) => x.at.localeCompare(y.at))) {
+        for (const e of (await verify(texts)).good.filter((x) => x.kind === "trace")) { // only what checks out
           await addTraces(env, e.body.traces);
           [cursor, head] = [e.body.cursor, e.id];
         }
@@ -496,7 +497,7 @@ async function route(req, env, later) {
     return json({
       sender: env.SENDER, fromName: env.FROM_NAME || env.SENDER, ...(await allowance(env)),
       address: await get(env, "address"), error: await get(env, "error"),
-      sheet: env.SHEET_PAGE || null,
+      sheet: env.SHEET_PAGE || null, highlevel: (await get(env, "highlevel")) ? (await get(env, "highlevel_at")) || "connected" : null,
       brand: JSON.parse((await get(env, "brand")) || "null"), template: JSON.parse((await get(env, "template")) || "null"),
       campaigns: (await q(env, CAMPAIGNS).all()).results.filter((c) => c.status !== "review"),
       review: await q(env, "SELECT c.id, c.subject, (SELECT COUNT(*) FROM sends s WHERE s.campaign = c.id) AS total FROM campaigns c WHERE c.status = 'review'").first(),
@@ -539,8 +540,46 @@ async function route(req, env, later) {
       return json({ email, contact, ...(await measures(env, email)).get(email), ...found.get(contact?.email), sends, ...(await mailWith(await env.openImap(), env.SENDER, password, email, before)) });
     } catch (e) { return json({ error: e.message }, 502); }
   }
+  if (b === "record") {
+    const sealed = await get(env, "password");
+    if (!env.openImap || !sealed) return json({ error: "Sign in with your app password to read mail." }, 400);
+    try {
+      const password = await open(env, sealed), texts = [];
+      for (const data of await readSegments(await env.openImap(), env.SENDER, password)) texts.push(await open(env, data).catch(() => "unreadable"));
+      const { broken, good } = await verify(texts, await get(env, "history_head"));
+      return json({ ok: !broken.length, broken, segments: texts.length, entries: good.length, bytes: texts.join("").length, largest: await appendLimit(await env.openImap(), env.SENDER, password) });
+    } catch (e) { return json({ error: e.message }, 502); }
+  }
   if (req.method !== "POST") return json({ error: "Not found" }, 404);
   const body = await req.json();
+
+  if (b === "highlevel") {
+    if (body.disconnect) { for (const k of ["highlevel", "highlevel_after", "highlevel_at"]) await unset(env, k); return json({ ok: true }); }
+    let saved = JSON.parse((await get(env, "highlevel")) || "null");
+    const fresh = body.token ? { token: String(body.token).trim(), location: String(body.location || "").trim() } : null;
+    try {
+      if (fresh) {
+        if (!fresh.location) return json({ error: "Add the location ID too." }, 400);
+        await contactsPage(fresh.token, fresh.location); // kept only if HighLevel accepts it
+        saved = { token: await seal(env, fresh.token), location: fresh.location };
+        await set(env, "highlevel", JSON.stringify(saved));
+        await unset(env, "highlevel_after");
+      }
+      if (!saved) return json({ error: "HighLevel is not connected." }, 400);
+      // A hundred at a time, so no request is heavy. The next one carries on.
+      const { people, next } = await contactsPage(await open(env, saved.token), saved.location, JSON.parse((await get(env, "highlevel_after")) || "null"));
+      const cell = (v) => '"' + String(v).replace(/"/g, '""').replace(/[\r\n]+/g, " ") + '"';
+      const out = people.length ? await addContacts(env, ["Email,Name", ...people.map((p) => cell(p.email) + "," + cell(p.name))].join("\n")) : { found: 0, added: 0 };
+      const mails = JSON.stringify(people.map((p) => p.email.toLowerCase())), stop = JSON.stringify(people.filter((p) => p.stop).map((p) => p.email.toLowerCase()));
+      await env.DB.batch([
+        q(env, "INSERT OR IGNORE INTO members (list, key) SELECT 'HighLevel', key FROM contacts WHERE lower(email) IN (SELECT value FROM json_each(?))", mails),
+        q(env, "INSERT OR IGNORE INTO blocked (email) SELECT value FROM json_each(?)", stop), // they asked HighLevel not to be emailed
+      ]);
+      if (next) await set(env, "highlevel_after", JSON.stringify(next)); else await unset(env, "highlevel_after");
+      await set(env, "highlevel_at", now());
+      return json({ ok: true, more: !!next, ...out });
+    } catch (e) { return json({ error: e.message }, 502); }
+  }
 
   if (b === "allowance") { await checkGmail(env); return json(await allowance(env)); }
   if (b === "history") { await scanHistory(env, body.now); return json({ ok: !(await get(env, "history_error")), error: await get(env, "history_error"), ...JSON.parse((await get(env, "history")) || "{}") }); }

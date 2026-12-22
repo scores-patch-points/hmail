@@ -139,7 +139,12 @@ export async function readSegments(socket, user, password) {
     try { await gmail.command(`EXAMINE "${FOLDER}"`); } catch { return []; }
     const ids = found(await gmail.command("UID SEARCH ALL"));
     if (!ids.length) return [];
-    return messages(await gmail.command(`UID FETCH ${ids.join(",")} (BODY.PEEK[2])`)).map((m) => (m.match(/\{\d+\}\r\n([A-Za-z0-9+/=\r\n]+)/)?.[1] || "").replace(/\s/g, "")).filter(Boolean).map((b) => atob(b));
+    const parts = [];
+    for (const id of ids.sort((a, b) => a - b)) {
+      const reply = await gmail.command(`UID FETCH ${id} (BODY.PEEK[2])`);
+      parts.push(atob((reply.match(/\{\d+\}\r\n([A-Za-z0-9+/=\r\n]+)/)?.[1] || "").replace(/\s/g, "")));
+    }
+    return parts;
   } finally {
     await gmail.close();
   }
@@ -207,4 +212,9 @@ export async function oneMessage(socket, user, password, uid) {
   } finally {
     await gmail.close();
   }
+}
+
+export async function appendLimit(socket, user, password) {
+  const gmail = await open(socket, user, password);
+  try { return Number((await gmail.command("CAPABILITY")).match(/APPENDLIMIT=(\d+)/)?.[1]) || null; } finally { await gmail.close(); }
 }
