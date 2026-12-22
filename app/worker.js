@@ -7,7 +7,12 @@ const withSocket = (env) => ({ ...env, openSocket: tls("smtp.gmail.com", 465), o
 
 // The tables are made on first use, so publishing is a single step.
 let ready;
-const prepared = (env) => (ready ||= env.DB.batch(SCHEMA.split(";").map((s) => s.trim()).filter(Boolean).map((s) => env.DB.prepare(s))));
+const prepared = (env) => (ready ||= env.DB.batch(SCHEMA.split(";").map((s) => s.trim()).filter(Boolean).map((s) => env.DB.prepare(s)))
+  .catch((e) => { ready = null; throw e; })); // try again next time, not fail for good
+
+// A failure still has to reach the page, with words a person can act on.
+const failed = (e) => new Response(JSON.stringify({ error: /free tier daily/i.test(e.message) ? "Cloudflare's free daily limit is used up. The mailer works again after midnight UTC." : "The mailer hit a problem: " + e.message }),
+  { status: 503, headers: { "content-type": "application/json", "access-control-allow-origin": "*" } });
 
 // Reading mail takes more time than an ordinary request is given, so the clock does it.
 const readsMail = (req) => {
@@ -41,9 +46,11 @@ export class Clock {
 
 export default {
   async fetch(req, env, ctx) {
+    try {
     await prepared(env);
     if (readsMail(req)) return env.CLOCK.get(env.CLOCK.idFromName("mail")).fetch(req);
     if (/^\/(api|approve)\//.test(new URL(req.url).pathname)) ctx.waitUntil(env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch("https://clock/"));
-    return handle(req, withSocket(env), (p) => ctx.waitUntil(p));
+    return await handle(req, withSocket(env), (p) => ctx.waitUntil(p));
+    } catch (e) { return failed(e); }
   },
 };

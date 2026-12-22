@@ -236,6 +236,11 @@ assert.deepEqual([rest.more, rest.added], [false, 1]);
 const crm = (await post("/api/contacts")).contacts.filter((c) => (c.lists || "").includes("HighLevel"));
 assert.equal(crm.length, 101); assert.equal(!!crm.find((c) => c.email === "p0@crm.org").blocked, true);
 globalThis.fetch = before;
+// Opening Contacts must look each person's lists up, never re-read the whole table: that once used up a day's allowance.
+for (const [sql, table] of [["SELECT c.email, (SELECT group_concat(list, char(10)) FROM members m WHERE m.key = c.key) FROM contacts c ORDER BY c.email", "m"], ["SELECT (SELECT name FROM contacts t WHERE t.email = s.email LIMIT 1) FROM sends s", "t"]]) {
+  const plan = (await env.DB.prepare("EXPLAIN QUERY PLAN " + sql).all()).results.map((r) => r.detail).join("; ");
+  assert(plan.includes("SEARCH " + table), plan);
+}
 if (process.env.KEEP_SEGMENTS) {
   const { segment } = await import(root + "/app/history.mjs");
   const one = await segment(null, { cursor: {}, traces: [["a@b.gov", "bounce", "2026-12-01T00:00:00Z", 1]] }), two = await segment(one.head, { cursor: {}, traces: [] });

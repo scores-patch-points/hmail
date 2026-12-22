@@ -732,6 +732,7 @@ async function load() {
   let s;
   try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
   if (s.status === 401) return hosted ? login(s.sender) : start();
+  if (s.status === 503) return page([["Unavailable"]], el("div", { class: "card" }, s.error));
   // Once each time the app opens, without holding up the screen.
   if (!checked) {
     checked = true;

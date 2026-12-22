@@ -95,10 +95,13 @@ const allowance = async (env) => {
 
 // When they last wrote, how many conversations went both ways, and whether the last word was theirs.
 async function measures(env, only) {
-  const rows = (await q(env, `SELECT email, sum(mine <> '' AND theirs <> '') AS talks, max(theirs) AS theirs, max(mine) AS mine FROM threads ${only ? "WHERE email = ?" : ""} GROUP BY email`, ...(only ? [only] : [])).all()).results;
+  const rows = (await q(env, `SELECT email, talks, theirs, mine FROM measures ${only ? "WHERE email = ?" : ""}`, ...(only ? [only] : [])).all()).results;
   const recent = new Date(Date.now() - 30 * 864e5).toISOString();
   return new Map(rows.map((r) => [r.email, { talks: r.talks, heard: r.theirs || "", waiting: r.theirs > r.mine && r.theirs >= recent }]));
 }
+// Totted up once, only for the people in what was just read, so opening Contacts stays cheap.
+const tally = (env, emails) => q(env, `INSERT OR REPLACE INTO measures (email, talks, theirs, mine)
+  SELECT email, sum(mine <> '' AND theirs <> ''), max(theirs), max(mine) FROM threads WHERE email IN (SELECT value FROM json_each(?)) GROUP BY email`, JSON.stringify(emails)).run();
 
 async function health(env) {
   const rows = (await q(env, `SELECT email, kind, at, n FROM traces UNION ALL
@@ -112,7 +115,8 @@ async function sortOut(env) {
   const { found, people } = await health(env);
   const bouncy = JSON.stringify(people.filter((p) => found.get(p.email).state === "Bouncy").map((p) => p.key));
   const alive = JSON.stringify(people.filter((p) => found.get(p.email).state === "Confirmed").map((p) => p.key));
-  const these = "key IN (SELECT value FROM json_each(?))";
+  const these = "key IN (SELECT value FROM json_each(?))", since = new Date(Date.now() - 1095 * 864e5).toISOString().slice(0, 10);
+  const active = `SELECT m.key FROM members m JOIN contacts c ON c.key = m.key WHERE m.list = 'Clients' AND lower(c.email) IN (SELECT email FROM traces WHERE kind = 'reply' AND at >= ?)`;
   await env.DB.batch([
     q(env, `DELETE FROM members WHERE list IN ('Clients', 'Unconfirmed') AND ${these}`, bouncy),
     q(env, "INSERT OR IGNORE INTO members (list, key) SELECT 'Bouncy', value FROM json_each(?)", bouncy),
@@ -121,11 +125,11 @@ async function sortOut(env) {
     q(env, `UPDATE contacts SET type = 'Client' WHERE type = '' AND ${these} AND key IN (SELECT key FROM members WHERE list = 'Unconfirmed')`, alive),
     q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Clients', key FROM members WHERE list = 'Unconfirmed' AND ${these}`, alive),
     q(env, `DELETE FROM members WHERE list = 'Unconfirmed' AND ${these}`, alive),
-    // Two lists that keep themselves: clients who have written in the last three years, and every other client.
-    q(env, "DELETE FROM members WHERE list IN ('Active clients', 'Marketing')"),
-    q(env, `INSERT INTO members (list, key) SELECT 'Active clients', m.key FROM members m JOIN contacts c ON c.key = m.key WHERE m.list = 'Clients'
-      AND lower(c.email) IN (SELECT email FROM traces WHERE kind = 'reply' AND at >= ?)`, new Date(Date.now() - 1095 * 864e5).toISOString()),
-    q(env, "INSERT INTO members (list, key) SELECT 'Marketing', key FROM members WHERE list = 'Clients' AND key NOT IN (SELECT key FROM members WHERE list = 'Active clients')"),
+    // Two lists that keep themselves: clients who have written in the last three years, and every other client. Only changes are written.
+    q(env, `DELETE FROM members WHERE list = 'Active clients' AND key NOT IN (${active})`, since),
+    q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Active clients', key FROM (${active})`, since),
+    q(env, `DELETE FROM members WHERE list = 'Marketing' AND key NOT IN (SELECT key FROM members WHERE list = 'Clients' AND key NOT IN (SELECT key FROM members WHERE list = 'Active clients'))`),
+    q(env, "INSERT OR IGNORE INTO members (list, key) SELECT 'Marketing', key FROM members WHERE list = 'Clients' AND key NOT IN (SELECT key FROM members WHERE list = 'Active clients')"),
   ]);
 }
 const addTraces = (env, rows) => q(env, `INSERT INTO traces (email, kind, at, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]')
@@ -167,12 +171,13 @@ async function scanHistory(env, asked) {
       // Keeping the latest date on each side means reading a message twice changes nothing.
       if (r.threads.length) await q(env, `INSERT INTO threads (email, thread, mine, theirs) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), max(json_extract(value, '$[2]')), max(json_extract(value, '$[3]'))
         FROM json_each(?) WHERE true GROUP BY 1, 2 ON CONFLICT (email, thread) DO UPDATE SET mine = max(mine, excluded.mine), theirs = max(theirs, excluded.theirs)`, JSON.stringify(r.threads)).run();
+      if (r.threads.length) await tally(env, [...new Set(r.threads.map((t) => t[0]))]);
       await set(env, "history_cursor", JSON.stringify(r.cursor));
       await set(env, "history", JSON.stringify({ at: now(), more: r.more }));
       await unset(env, "history_error");
+      await sortOut(env);
     } catch (e) { await set(env, "history_error", e.message); }
   }
-  await sortOut(env);
 }
 
 /** Sends the next batch. Runs every 10 minutes and once when a campaign starts. */

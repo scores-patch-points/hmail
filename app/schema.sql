@@ -10,3 +10,6 @@ CREATE TABLE IF NOT EXISTS members (list TEXT, key TEXT, PRIMARY KEY (list, key)
 CREATE TABLE IF NOT EXISTS reviews (campaign TEXT PRIMARY KEY, code TEXT, link TEXT, tries INTEGER);
 CREATE TABLE IF NOT EXISTS traces (email TEXT, kind TEXT, at TEXT, n INTEGER, PRIMARY KEY (email, kind));
 CREATE TABLE IF NOT EXISTS threads (email TEXT, thread TEXT, mine TEXT, theirs TEXT, PRIMARY KEY (email, thread));
+CREATE INDEX IF NOT EXISTS members_key ON members (key, list);
+CREATE INDEX IF NOT EXISTS contacts_email ON contacts (email);
+CREATE TABLE IF NOT EXISTS measures (email TEXT PRIMARY KEY, talks INTEGER, theirs TEXT, mine TEXT);
