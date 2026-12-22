@@ -1,4 +1,4 @@
-import { sentLastDay, readHistory, saveSegment, readSegments } from "./imap.mjs";
+import { sentLastDay, readHistory, saveSegment, readSegments, mailWith, oneMessage } from "./imap.mjs";
 import { segment, traceEntries } from "./history.mjs";
 import { judge } from "./health.mjs";
 import { smtpSession, buildMessage, Rejected } from "./smtp.mjs";
@@ -113,6 +113,11 @@ async function sortOut(env) {
     q(env, `UPDATE contacts SET type = 'Client' WHERE type = '' AND ${these} AND key IN (SELECT key FROM members WHERE list = 'Unconfirmed')`, alive),
     q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Clients', key FROM members WHERE list = 'Unconfirmed' AND ${these}`, alive),
     q(env, `DELETE FROM members WHERE list = 'Unconfirmed' AND ${these}`, alive),
+    // Two lists that keep themselves: clients who have written in the last three years, and every other client.
+    q(env, "DELETE FROM members WHERE list IN ('Active clients', 'Marketing')"),
+    q(env, `INSERT INTO members (list, key) SELECT 'Active clients', m.key FROM members m JOIN contacts c ON c.key = m.key WHERE m.list = 'Clients'
+      AND lower(c.email) IN (SELECT email FROM traces WHERE kind = 'reply' AND at >= ?)`, new Date(Date.now() - 1095 * 864e5).toISOString()),
+    q(env, "INSERT INTO members (list, key) SELECT 'Marketing', key FROM members WHERE list = 'Clients' AND key NOT IN (SELECT key FROM members WHERE list = 'Active clients')"),
   ]);
 }
 const addTraces = (env, rows) => q(env, `INSERT INTO traces (email, kind, at, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]')
@@ -508,6 +513,21 @@ async function route(req, env, later) {
       s.email IN (SELECT email FROM blocked) AS blocked FROM sends s WHERE s.campaign = ? ORDER BY s.email`, id).all()).results;
     const { body, ...head } = found;
     return json({ ...head, from: env.SENDER, fromName: await nameFor(env, id), bcc: people.length > 1, people, html: render(body, (await get(env, "address")) || "", url.origin, null, env.FROM_NAME || env.SENDER).html });
+  }
+  if (b === "person" || b === "mail") {
+    const sealed = await get(env, "password");
+    if (!env.openImap || !sealed) return json({ error: "Sign in with your app password to read mail." }, 400);
+    try {
+      const password = await open(env, sealed);
+      if (b === "mail") return json(await oneMessage(await env.openImap(), env.SENDER, password, Number(url.searchParams.get("uid"))));
+      const email = (url.searchParams.get("email") || "").toLowerCase(), before = Number(url.searchParams.get("before")) || 0;
+      const { found } = await health(env);
+      const contact = await q(env, `SELECT c.email, c.name, c.type, (SELECT group_concat(list, char(10)) FROM members m WHERE m.key = c.key) AS lists FROM contacts c WHERE lower(c.email) = ?`, email).first();
+      const sends = (await q(env, `SELECT p.id AS campaign, p.subject, s.status, coalesce(s.sent_at, p.created) AS at,
+        (SELECT COUNT(*) FROM events e WHERE e.id = s.id AND e.type = 'open') AS opens, (SELECT COUNT(*) FROM events e WHERE e.id = s.id AND e.type = 'click') AS clicks
+        FROM sends s JOIN campaigns p ON p.id = s.campaign WHERE lower(s.email) = ? ORDER BY at DESC`, email).all()).results;
+      return json({ email, contact, ...found.get(contact?.email), sends, ...(await mailWith(await env.openImap(), env.SENDER, password, email, before)) });
+    } catch (e) { return json({ error: e.message }, 502); }
   }
   if (req.method !== "POST") return json({ error: "Not found" }, 404);
   const body = await req.json();

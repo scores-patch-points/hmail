@@ -9,6 +9,12 @@ const withSocket = (env) => ({ ...env, openSocket: tls("smtp.gmail.com", 465), o
 let ready;
 const prepared = (env) => (ready ||= env.DB.batch(SCHEMA.split(";").map((s) => s.trim()).filter(Boolean).map((s) => env.DB.prepare(s))));
 
+// Reading mail takes more time than an ordinary request is given, so the clock does it.
+const readsMail = (req) => {
+  const path = new URL(req.url).pathname;
+  return req.method === "POST" ? path === "/api/history" : req.method === "GET" && (path === "/api/person" || path === "/api/mail");
+};
+
 // The 10-minute timer. A Durable Object alarm, because temporary accounts allow no cron timers.
 export class Clock {
   constructor(state, env) {
@@ -17,7 +23,7 @@ export class Clock {
   }
   async fetch(req) {
     if ((await this.state.storage.getAlarm()) === null) await this.state.storage.setAlarm(Date.now() + 600000);
-    if (new URL(req.url).pathname !== "/api/history") return new Response("ok");
+    if (!readsMail(req)) return new Response("ok");
     await prepared(this.env); // reading mail takes more time than an ordinary request is given
     return handle(req, withSocket(this.env), () => {});
   }
@@ -31,7 +37,7 @@ export class Clock {
 export default {
   async fetch(req, env, ctx) {
     await prepared(env);
-    if (req.method === "POST" && new URL(req.url).pathname === "/api/history") return env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch(req);
+    if (readsMail(req)) return env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch(req);
     if (/^\/(api|approve)\//.test(new URL(req.url).pathname)) ctx.waitUntil(env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch("https://clock/"));
     return handle(req, withSocket(env), (p) => ctx.waitUntil(p));
   },

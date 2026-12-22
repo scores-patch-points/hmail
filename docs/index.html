@@ -91,6 +91,10 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 .mail-head{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
 @media(max-width:640px){main{padding:18px 14px 48px}.stats{grid-template-columns:1fr;gap:0}.card{padding:18px}}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
+.name{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:0;color:inherit}.name:hover b{text-decoration:underline}
+.thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
+.thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg small{grid-column:2/4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread .body{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem 0 .8rem 5.2em;max-height:30rem;overflow:auto}
 </style></head><body><main id="app"></main>
 <script>
 const app = document.getElementById("app");
@@ -246,17 +250,17 @@ function claimStep(made) {
 
 let view = "home", timer, sender = "";
 // Every screen has an address, so Back, Forward and reload land where you were.
-const go = (to, more = {}) => { view = to; if (to === "contacts") { note = ""; filter.list = more.list || ""; filter.page = 0; } if (to === "message") opened = more.id; load(); };
-const address = () => view === "home" ? "" : "#" + view + (view === "message" ? "/" + encodeURIComponent(opened) : view === "contacts" && filter.list ? "/" + encodeURIComponent(filter.list) : "");
+const go = (to, more = {}) => { view = to; if (to === "contacts") { note = ""; filter.list = more.list || ""; filter.page = 0; } if (to === "message" || to === "person") opened = more.id; load(); };
+const address = () => view === "home" ? "" : "#" + view + (view === "message" || view === "person" ? "/" + encodeURIComponent(opened) : view === "contacts" && filter.list ? "/" + encodeURIComponent(filter.list) : "");
 function readAddress() {
   const [name, arg = ""] = location.hash.slice(1).split("/");
-  view = ["new", "outbox", "contacts", "brand", "message"].includes(name) ? name : "home";
-  if (view === "message") opened = decodeURIComponent(arg);
+  view = ["new", "outbox", "contacts", "brand", "message", "person"].includes(name) ? name : "home";
+  if (view === "message" || view === "person") opened = decodeURIComponent(arg);
   if (view === "contacts") filter.list = decodeURIComponent(arg);
 }
 // The bar says where you can go; the trail under it says where you are.
 function topbar() {
-  const at = view === "message" ? "outbox" : view;
+  const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
   const tab = (to, name, label) => el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
   return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, icon("envelope-simple"), "hmail"),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
@@ -351,6 +355,45 @@ function outbox(s) {
     el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
     waiting, el("div", { class: "card" }, sentTable(s.campaigns)));
 }
+// Everything between you and one person: what you sent from here, and what is in the mailbox.
+async function person() {
+  const who = opened, back = ["Contacts", () => go("contacts")];
+  page([back, [who]], el("p", { class: "mute" }, "Gathering your mail with " + who + "…"));
+  const d = await api("person?email=" + encodeURIComponent(who));
+  if (view !== "person" || opened !== who) return;
+  if (d.error) return page([back, [who]], el("div", { class: "card" }, d.error));
+  const c = d.contact || {}, name = c.name || who, list = el("div", { class: "card thread" }), older = el("div", { class: "row pager" });
+  const row = (at, from, subject, extra, onclick) => el("button", { type: "button", class: "msg", onclick },
+    el("span", { class: "tag" + (from === "You" ? " type" : "") }, from), el("b", {}, subject), el("small", { class: "mute" }, extra), el("time", {}, new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })));
+  const letter = (m) => {
+    const body = el("div", { class: "body", hidden: "" });
+    const head = row(m.at, m.out ? "You" : "Them", m.subject, m.out ? "to " + m.to : m.from, async () => {
+      body.hidden = !body.hidden;
+      if (body.hidden || body.textContent) return;
+      body.textContent = "Opening…";
+      const r = await api("mail?uid=" + m.uid);
+      body.textContent = r.error || [r.text || "(no words in this one)", r.files.length ? "Attached: " + r.files.join(", ") : ""].filter(Boolean).join("\n\n");
+    });
+    return { at: m.at, node: el("div", {}, head, body) };
+  };
+  const campaigns = d.sends.map((x) => ({ at: x.at, node: row(x.at, "You", x.subject, "Sent from hmail · " + (x.status === "sent" ? (x.clicks ? "clicked" : x.opens ? "opened" : "not opened yet") : x.status), () => go("message", { id: x.campaign })) }));
+  let items = [...campaigns, ...d.mail.map(letter)], last = d.mail.at(-1)?.uid, more = d.more;
+  const show = () => {
+    list.replaceChildren(...(items.length ? items.sort((x, y) => y.at.localeCompare(x.at)).map((i) => i.node) : [el("p", { class: "mute" }, "No mail with this address.")]));
+    older.replaceChildren(more ? button("clock-counter-clockwise", "Show older", async () => {
+      const r = await api("person?email=" + encodeURIComponent(who) + "&before=" + last);
+      if (r.error) return older.replaceChildren(el("span", {}, r.error));
+      items = [...items, ...r.mail.map(letter)]; last = r.mail.at(-1)?.uid; more = r.more; show();
+    }) : "");
+  };
+  page([back, [name]],
+    el("header", {}, el("h1", {}, icon("user"), name), button("paper-plane-tilt", "Write to them", () => { draft.lists = new Set(); draft.to = who; view = "new"; load(); }, "primary")),
+    el("p", { class: "row mute" }, who, d.state ? el("span", { class: "tag", title: d.why }, d.state) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
+      ...(c.lists || "").split("\n").filter((l) => l && l !== "All").map((l) => el("span", { class: "tag" }, l))),
+    list, older,
+    el("p", { class: "mute" }, d.total + (d.total === 1 ? " message" : " messages") + " in this mailbox. Mail in other accounts is not shown."));
+  show();
+}
 async function message(s) {
   const m = await api("campaign?id=" + encodeURIComponent(opened));
   if (view !== "message") return;
@@ -363,7 +406,7 @@ async function message(s) {
     const words = search.value.toLowerCase(), found = m.people.filter((p) => (p.email + " " + (p.name || "")).toLowerCase().includes(words));
     table.replaceChildren(el("table", {}, el("tr", {}, ...["Recipient", "Status", "Opened", "Clicked"].map((h) => el("th", {}, h))),
       ...found.slice(0, 200).map((p) => el("tr", {},
-        el("td", {}, el("div", { class: "who" }, el("div", {}, el("b", {}, p.name || p.email), p.name ? el("small", {}, p.email) : ""))),
+        el("td", {}, el("div", { class: "who" }, el("button", { type: "button", class: "plain name", title: "All mail with them", onclick: () => go("person", { id: p.email }) }, el("b", {}, p.name || p.email), p.name ? el("small", {}, p.email) : ""))),
         el("td", {}, stateTag(p.status), p.blocked ? el("span", { class: "tag stop" }, "Do not email") : "",
           el("small", { class: "mute" }, p.status.startsWith("failed") ? " " + p.status.slice(8) : p.sent_at ? " " + new Date(p.sent_at).toLocaleString() : "")),
         el("td", {}, p.opens ? "Yes" : "-"), el("td", {}, p.clicks ? "Yes" : "-")))),
@@ -445,7 +488,7 @@ function contacts(d, s) {
     return el("tr", { class: picked.has(c.email) ? "picked" : "" },
       el("td", { class: "box" }, tick(picked.has(c.email), (on) => { on ? picked.add(c.email) : picked.delete(c.email); show(); }, "Select " + who)),
       el("td", {}, el("div", { class: "who" }, el("span", { class: "avatar", style: "background:hsl(" + hue + " 55% 91%);color:hsl(" + hue + " 45% 32%)" }, who[0].toUpperCase()),
-        el("div", {}, el("b", {}, who), el("small", {}, c.email)))),
+        el("button", { type: "button", class: "plain name", title: "All mail with " + who, onclick: () => go("person", { id: c.email }) }, el("b", {}, who), el("small", {}, c.email)))),
       el("td", {}, el("button", { type: "button", class: "plain", title: "Show everyone at " + orgOf(c), onclick: () => narrow({ org: orgOf(c) }) }, orgOf(c))),
       el("td", {}, el("div", { class: "tags" }, c.blocked ? el("span", { class: "tag stop" }, "Do not email") : "", c.health && c.health !== "Unconfirmed" ? el("span", { class: "tag " + (c.health === "Bouncy" ? "stop" : c.health === "Shaky" ? "warn" : c.health === "Confirmed" ? "good" : ""), title: c.why }, c.health) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
         ...(c.lists || "").split("\n").filter((l) => l && l !== "All" && l !== filter.list).map((l) => el("span", { class: "tag" }, l)))));
@@ -684,6 +727,7 @@ async function load() {
   if (view === "brand") return branding(s);
   if (view === "outbox") return outbox(s);
   if (view === "message") return message(s);
+  if (view === "person") return person(s);
   if (view === "contacts") return contacts(await api("contacts"), s);
   home(s);
   if (Date.now() - counted > 3e5) { counted = Date.now(); api("allowance", {}).then((a) => a.checked !== s.checked && view === "home" && load()).catch(() => {}); }

@@ -162,12 +162,15 @@ const mail = () => {
     if (line.includes(" APPEND ")) { taking = tag; return push("+ go\r\n"); }
     if (line.includes(" LIST ")) push('* LIST (\\HasNoChildren \\All) "/" "[Gmail]/All Mail"\r\n');
     if (line.includes(" EXAMINE ")) { folder = line.includes("hmail-history") ? "history" : "all"; push("* OK [UIDNEXT 20] next\r\n"); }
+    if (line.includes('"from:back@agency.gov OR')) { push("* SEARCH 9\r\n" + tag + " OK done\r\n"); return; }
     if (line.includes("UID SEARCH")) {
       searches.push(line.trim());
       if (folder === "history") push("* SEARCH " + record.map((_, i) => i + 1).join(" ") + "\r\n");
       else push(line.includes("UID 1:*") ? (line.includes('"from:mailer') ? "* SEARCH 3\r\n" : "* SEARCH 7\r\n") : "* SEARCH 7\r\n");
     }
-    if (folder === "history" && line.includes("UID FETCH")) record.forEach((m, i) => { const data = m.split('.jsonl.enc"\r\n\r\n')[1].split("\r\n--h--")[0]; push(`* ${i + 1} FETCH (UID ${i + 1} BODY[2] {${data.length}}\r\n${data})\r\n`); });
+    if (line.includes("UID FETCH 9 (INTERNALDATE")) push('* 1 FETCH (UID 9 INTERNALDATE " 3-Dec-2026 09:00:00 +0000" BODY[HEADER.FIELDS (FROM TO SUBJECT)] {60}\r\nFrom: Back <back@agency.gov>\r\nSubject: =?UTF-8?B?UmU6IHJpZGU=?=\r\n\r\n)\r\n');
+    else if (line.includes("UID FETCH 9 (BODY")) push('* 1 FETCH (UID 9 BODY[]<0> {90}\r\nContent-Type: multipart/alternative; boundary="z"\r\n\r\n--z\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>See you=20at <b>nine</b></p><script>bad()</scr=\r\nipt>\r\n--z--\r\n)\r\n');
+    else if (folder === "history" && line.includes("UID FETCH")) record.forEach((m, i) => { const data = m.split('.jsonl.enc"\r\n\r\n')[1].split("\r\n--h--")[0]; push(`* ${i + 1} FETCH (UID ${i + 1} BODY[2] {${data.length}}\r\n${data})\r\n`); });
     else if (line.includes("UID FETCH 3 ")) push('* 1 FETCH (UID 3 INTERNALDATE "01-Dec-2026 09:00:00 +0000" BODY[]<0> {90}\r\nFinal-Recipient: rfc822; gone@agency.gov\r\nStatus: 5.1.1\r\n)\r\n');
     else if (line.includes("UID FETCH 7 ")) push('* 2 FETCH (UID 7 INTERNALDATE " 2-Dec-2026 09:00:00 +0000" BODY[HEADER.FIELDS (FROM AUTO-SUBMITTED)] {40}\r\nFrom: "Back" <back@agency.gov>\r\n\r\n)\r\n');
     push(tag + " OK done\r\n");
@@ -191,6 +194,12 @@ await env.DB.batch([env.DB.prepare("DELETE FROM traces"), env.DB.prepare("DELETE
 await post("/api/history", { now: true });
 assert.equal(Object.fromEntries((await post("/api/contacts")).contacts.map((c) => [c.email, c]))["gone@agency.gov"].health, "Bouncy");
 assert.equal(record.length, 1);
+const them = await (await call("/api/person?email=Back%40agency.gov")).json();
+assert.equal(them.total, 1, them.error); assert.equal(them.mail[0].subject, "Re: ride"); assert.equal(them.mail[0].out, false);
+assert.equal((await (await call("/api/mail?uid=9")).json()).text, "See you at nine");
+assert((await (await call("/api/person?email=a%22b%40c")).json()).error);
+const listed = (await post("/api/contacts")).contacts.filter((c) => (c.lists || "").split("\n").includes("Clients"));
+assert(listed.every((c) => (c.lists.includes("Active clients")) !== (c.lists.includes("Marketing"))), JSON.stringify(listed));
 if (process.env.KEEP_SEGMENTS) {
   const { segment } = await import(root + "/app/history.mjs");
   const one = await segment(null, { cursor: {}, traces: [["a@b.gov", "bounce", "2026-12-01T00:00:00Z", 1]] }), two = await segment(one.head, { cursor: {}, traces: [] });

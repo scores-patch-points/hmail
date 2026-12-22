@@ -135,3 +135,67 @@ export async function readSegments(socket, user, password) {
     await gmail.close();
   }
 }
+
+// ---- one person's mail, read when asked for ----
+const bytesOf = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+const text = (bytes, charset) => { try { return new TextDecoder(charset || "utf-8").decode(bytes); } catch { return new TextDecoder().decode(bytes); } };
+const unquote = (s) => s.replace(/=\r?\n/g, "").replace(/(=[0-9A-Fa-f]{2})+/g, (run) => "\u0000" + run.replace(/=/g, "") + "\u0000");
+const quotedPrintable = (s, charset) => unquote(s).replace(/\u0000([0-9A-Fa-f]+)\u0000/g, (_, hex) => text(Uint8Array.from(hex.match(/../g), (h) => parseInt(h, 16)), charset));
+/** =?utf-8?B?...?= and friends in a header */
+export const words = (s) => s.replace(/(\?=)\s+(=\?)/g, "$1$2").replace(/=\?([^?]+)\?([bq])\?([^?]*)\?=/gi, (all, charset, how, data) => {
+  try { return how.toLowerCase() === "b" ? text(bytesOf(atob(data)), charset) : quotedPrintable(data.replace(/_/g, " "), charset); } catch { return all; }
+});
+const header = (head, name) => words((head.match(new RegExp("^" + name + ":(.*(?:\\r?\\n[ \\t].*)*)", "im"))?.[1] || "").replace(/\r?\n[ \t]+/g, " ").trim());
+
+/** the readable words of a message, and the names of anything attached. Never markup. */
+export function readable(message) {
+  const plain = [], html = [], files = [];
+  const walk = (part, depth) => {
+    const cut = part.search(/\r?\n\r?\n/), head = cut < 0 ? part : part.slice(0, cut), body = cut < 0 ? "" : part.slice(cut).replace(/^\r?\n\r?\n/, "");
+    const type = header(head, "Content-Type"), how = header(head, "Content-Transfer-Encoding").toLowerCase(), disposition = header(head, "Content-Disposition");
+    const boundary = type.match(/boundary="?([^";]+)"?/i)?.[1];
+    if (boundary && depth < 6) { body.split("--" + boundary).slice(1).forEach((p) => p.startsWith("--") || walk(p.replace(/^\r?\n/, ""), depth + 1)); return; }
+    const name = (disposition + ";" + type).match(/(?:file)?name="?([^";]+)"?/i)?.[1];
+    if (/^attachment/i.test(disposition) || (type && !/^text\//i.test(type))) { if (name) files.push(name); return; }
+    const charset = type.match(/charset="?([^";]+)"?/i)?.[1];
+    let out = body;
+    if (how === "base64") { try { out = text(bytesOf(atob(body.replace(/[^A-Za-z0-9+/]/g, ""))), charset); } catch { out = ""; } }
+    else if (how === "quoted-printable") out = quotedPrintable(body, charset);
+    (/^text\/html/i.test(type) ? html : plain).push(out);
+  };
+  walk(message, 0);
+  const strip = (s) => s.replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, "").replace(/<(br|\/p|\/div|\/tr|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/gi, " ").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&amp;/gi, "&");
+  const said = (plain.join("\n").trim() || strip(html.join("\n"))).replace(/\r/g, "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { text: said.slice(0, 40000), files };
+}
+
+const dated = (m) => new Date(Date.parse((m.match(/INTERNALDATE "([^"]+)"/)?.[1] || "").replace(/^\s*(\d+)-(\w+)-/, "$1 $2 ")) || 0).toISOString();
+/** Everything between us and one address, newest first, fifty at a time. */
+export async function mailWith(socket, user, password, email, before) {
+  if (!/^[^\s"\\(){}<>]+@[^\s"\\(){}<>]+$/.test(email)) throw new Error("That is not an address.");
+  const gmail = await open(socket, user, password);
+  try {
+    await gmail.examine("All", '"[Gmail]/All Mail"');
+    const all = found(await gmail.command(`UID SEARCH X-GM-RAW "from:${email} OR to:${email} OR cc:${email}"`)).sort((a, b) => b - a);
+    const older = before ? all.filter((id) => id < before) : all, now = older.slice(0, 50);
+    const mail = now.length ? messages(await gmail.command(`UID FETCH ${now.join(",")} (INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT)])`)).map((m) => ({
+      uid: Number(m.match(/UID (\d+)/)?.[1]), at: dated(m), from: header(m, "From"), to: header(m, "To"), subject: header(m, "Subject") || "(no subject)",
+      out: addresses(header(m, "From")).includes(user.toLowerCase()) })).sort((a, b) => b.uid - a.uid) : [];
+    return { mail, total: all.length, more: older.length > now.length };
+  } finally {
+    await gmail.close();
+  }
+}
+export async function oneMessage(socket, user, password, uid) {
+  const gmail = await open(socket, user, password);
+  try {
+    await gmail.examine("All", '"[Gmail]/All Mail"');
+    const reply = await gmail.command(`UID FETCH ${Math.floor(uid)} (BODY.PEEK[]<0.200000>)`);
+    const at = reply.match(/\{\d+\}\r\n/);
+    if (!at) throw new Error("That message is gone.");
+    return readable(reply.slice(at.index + at[0].length).replace(/\)\r\na\d+ OK[^\r\n]*\r\n$/, ""));
+  } finally {
+    await gmail.close();
+  }
+}
