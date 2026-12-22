@@ -63,6 +63,7 @@ export function render(body, address, base, sendId, fromName) {
   return { unsubscribe: stop, text: body + "\n\n" + footer, html: `<div>${html.replace(/\n/g, "<br>")}</div>` + end };
 }
 
+const nameFor = async (env, id) => (await get(env, "from:" + id)) || env.FROM_NAME || env.SENDER;
 const sentToday = async (env) =>
   (await q(env, "SELECT COUNT(*) AS n FROM sends WHERE sent_at > ?", new Date(Date.now() - 864e5).toISOString()).first()).n;
 
@@ -111,12 +112,12 @@ async function sendBatch(env, campaign) {
   let i = 0, session;
   try {
     if (results.length) session = await smtpSession(await env.openSocket(), env.SENDER, await open(env, sealed));
-    const address = await get(env, "address"), base = await get(env, "base");
+    const address = await get(env, "address"), base = await get(env, "base"), shown = await nameFor(env, campaign.id);
     const bcc = (await q(env, "SELECT COUNT(*) AS n FROM sends WHERE campaign = ?", campaign.id).first()).n > 1; // bulk never names anyone
     for (; i < results.length; i++) {
       const { id, email } = results[i];
       try {
-        await session.send(email, buildMessage({ from: env.SENDER, fromName: env.FROM_NAME || env.SENDER, to: email, bcc, subject: campaign.subject, ...render(campaign.body, address, base, id, env.FROM_NAME || env.SENDER) }));
+        await session.send(email, buildMessage({ from: env.SENDER, fromName: shown, to: email, bcc, subject: campaign.subject, ...render(campaign.body, address, base, id, env.FROM_NAME || env.SENDER) }));
         done.push(q(env, "UPDATE sends SET status = 'sent', sent_at = ? WHERE id = ?", now(), id));
       } catch (e) {
         // Over Google's limit is not this person's fault: stop, and keep everyone queued.
@@ -409,7 +410,7 @@ async function route(req, env, later) {
 
   if (b === "state") {
     return json({
-      sender: env.SENDER, ...(await allowance(env)),
+      sender: env.SENDER, fromName: env.FROM_NAME || env.SENDER, ...(await allowance(env)),
       address: await get(env, "address"), error: await get(env, "error"),
       sheet: env.SHEET_PAGE || null,
       brand: JSON.parse((await get(env, "brand")) || "null"), template: JSON.parse((await get(env, "template")) || "null"),
@@ -435,7 +436,7 @@ async function route(req, env, later) {
       (SELECT COUNT(*) FROM events e WHERE e.id = s.id AND e.type = 'click') AS clicks,
       s.email IN (SELECT email FROM blocked) AS blocked FROM sends s WHERE s.campaign = ? ORDER BY s.email`, id).all()).results;
     const { body, ...head } = found;
-    return json({ ...head, from: env.SENDER, bcc: people.length > 1, people, html: render(body, (await get(env, "address")) || "", url.origin, null, env.FROM_NAME || env.SENDER).html });
+    return json({ ...head, from: env.SENDER, fromName: await nameFor(env, id), bcc: people.length > 1, people, html: render(body, (await get(env, "address")) || "", url.origin, null, env.FROM_NAME || env.SENDER).html });
   }
   if (req.method !== "POST") return json({ error: "Not found" }, 404);
   const body = await req.json();
@@ -506,6 +507,8 @@ async function route(req, env, later) {
     if (!subject || !text || /[\r\n]/.test(subject)) return json({ error: "Write a subject and a message." }, 400);
     if (!address) return json({ error: "Add your mailing address. Bulk email must show one." }, 400);
     await set(env, "address", address);
+    const shown = String(body.fromName || "").trim().slice(0, 80) || env.FROM_NAME || env.SENDER;
+    if (/[\r\n<>]/.test(shown)) return json({ error: "The From name cannot contain < or > or line breaks." }, 400);
     await set(env, "base", url.origin);
     if (b === "test") {
       try {
@@ -523,6 +526,7 @@ async function route(req, env, later) {
     if (!to.length) return json({ error: "No usable addresses in the list." }, 400);
     await discard(env); // one draft waits at a time
     const id = token(), link = token(), code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
+    await set(env, "from:" + id, shown);
     await env.DB.batch([
       q(env, "INSERT INTO campaigns (id, subject, body, created, status) VALUES (?, ?, ?, ?, 'review')", id, subject, text, now()),
       // One statement for everyone: Cloudflare limits how many a request may run.
@@ -535,7 +539,7 @@ async function route(req, env, later) {
     const banner = `<div style="background:#fff4e5;border:1px solid #f3c27a;padding:12px;font:15px system-ui">NOT SENT YET. This goes to ${to.length} people after you confirm it.<br>Your code: <b>${code}</b><br>Type it in hmail, or <a href="${approve}">open the confirm page</a>.</div>`;
     try {
       const session = await smtpSession(await env.openSocket(), env.SENDER, await open(env, await get(env, "password")));
-      await session.send(env.SENDER, buildMessage({ from: env.SENDER, fromName, to: env.SENDER, subject: "[Review] " + subject, text: note + "\n\n" + draft.text, html: banner + draft.html }));
+      await session.send(env.SENDER, buildMessage({ from: env.SENDER, fromName: shown, to: env.SENDER, subject: "[Review] " + subject, text: note + "\n\n" + draft.text, html: banner + draft.html }));
       await session.quit();
     } catch (e) {
       await discard(env);

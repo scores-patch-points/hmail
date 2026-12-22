@@ -75,6 +75,19 @@ button.plain{border:0;background:none;padding:2px 0;color:var(--mute);font-weigh
 table.clickable tr:not(:first-child){cursor:pointer}table.clickable tr:not(:first-child):hover td{background:var(--tint)}
 button.link{border:0;background:none;padding:0;box-shadow:none;font-weight:600;text-align:left}button.link:hover{background:none;color:var(--accent)}
 header h1{min-width:0}
+nav.top{display:flex;gap:4px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:14px}
+nav.top strong{display:flex;gap:7px;align-items:center;font-size:17px;margin-right:12px}nav.top strong i{color:var(--accent)}
+nav.top a{display:flex;gap:6px;align-items:center;padding:7px 11px;border-radius:9px;color:var(--mute);text-decoration:none;font-size:14px;font-weight:540}
+nav.top a:hover{background:#efeeea;color:var(--ink)}nav.top a[aria-current=page]{background:var(--tint);color:var(--accent-ink)}
+nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
+.crumbs ol{list-style:none;display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px;padding:0;font-size:13px;color:var(--mute)}
+.crumbs li{display:flex;gap:6px;align-items:center;min-width:0}.crumbs li+li::before{content:"\203A"}
+.crumbs [aria-current=page]{color:var(--ink);font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46ch}
+@media (max-width:640px){nav.top small{display:none}nav.top a span{display:none}nav.top strong{margin-right:4px}}
+.compose{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+.compose .out{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;border-radius:var(--radius)}
+.compose .out iframe.preview{height:max(320px,calc(100vh - 420px))}
+@media (max-width:920px){.compose{grid-template-columns:1fr}.compose .out{position:static;max-height:none}}
 .mail-head{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
 @media(max-width:640px){main{padding:18px 14px 48px}.stats{grid-template-columns:1fr;gap:0}.card{padding:18px}}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
@@ -231,8 +244,32 @@ function claimStep(made) {
     el("div", { class: "card" }, el("h2", {}, "3. Sign in"), el("p", { class: "mute" }, "Your mailer's address: " + server), button("arrow-right", "I claimed it, sign in", () => start(), "primary")));
 }
 
-let view = "home", timer;
-const draft = { subject: "", preview: "", body: "", to: "", blocks: null, lists: new Set() };
+let view = "home", timer, sender = "";
+// Every screen has an address, so Back, Forward and reload land where you were.
+const go = (to, more = {}) => { view = to; if (to === "contacts") { note = ""; filter.list = more.list || ""; filter.page = 0; } if (to === "message") opened = more.id; load(); };
+const address = () => view === "home" ? "" : "#" + view + (view === "message" ? "/" + encodeURIComponent(opened) : view === "contacts" && filter.list ? "/" + encodeURIComponent(filter.list) : "");
+function readAddress() {
+  const [name, arg = ""] = location.hash.slice(1).split("/");
+  view = ["new", "outbox", "contacts", "brand", "message"].includes(name) ? name : "home";
+  if (view === "message") opened = decodeURIComponent(arg);
+  if (view === "contacts") filter.list = decodeURIComponent(arg);
+}
+// The bar says where you can go; the trail under it says where you are.
+function topbar() {
+  const at = view === "message" ? "outbox" : view;
+  const tab = (to, name, label) => el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
+  return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, icon("envelope-simple"), "hmail"),
+    tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
+    el("span", { class: "spacer" }), el("small", {}, sender),
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); view = "home"; load(); } }, "Sign out"));
+}
+function crumbs(...trail) {
+  const items = [["Home", () => go("home")], ...trail];
+  return el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, el("ol", {}, ...items.map(([label, onclick], i) =>
+    el("li", {}, i < items.length - 1 ? el("button", { type: "button", class: "plain", onclick }, label) : el("span", { "aria-current": "page" }, label)))));
+}
+const page = (trail, ...parts) => app.replaceChildren(topbar(), trail.length ? crumbs(...trail) : "", ...parts);
+const draft = { fromName: "", subject: "", preview: "", body: "", to: "", blocks: null, lists: new Set() };
 let counted = 0;
 const picked = new Set(), filter = { words: "", list: "" };
 let note = "", checked = false;
@@ -278,12 +315,10 @@ function home(s) {
       const r = await api("approve", { id: s.review.id, code: code.value });
       r.ok ? load() : (wrong.textContent = r.error);
     }, "primary"), button("trash", "Discard", async () => { await api("discard", {}); load(); })), wrong) : "";
-  app.replaceChildren(
-    el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail"), el("span", { class: "mute" }, s.sender),
-      button("sign-out", "Sign out", async () => { await api("logout", {}); localStorage.removeItem("token:" + server); load(); })),
+  page([],
     s.error ? el("div", { class: "card alert", role: "alert" }, icon("warning"), " " + s.error) : "",
     review,
-    el("p", { class: "row" }, button("plus", "New campaign", () => { view = "new"; load(); }, "primary"), button("signature", "Brand & signature", () => { view = "brand"; load(); }), button("tray", "Outbox", () => { view = "outbox"; load(); }), button("address-book", "Contacts", () => { view = "contacts"; note = ""; load(); })),
+    el("p", { class: "row" }, button("plus", "New campaign", () => go("new"), "primary")),
     el("div", { class: "stats" },
       stat("paper-plane-tilt", s.paused ? "Paused: Gmail limit reached" : "Sent in the last 24 hours" + (s.checked ? "" : " (from here)"), s.today + " / " + s.cap),
       stat("envelope-open", "Opened", pct(s.campaigns.reduce((n, c) => n + c.opened, 0), sent)),
@@ -294,11 +329,11 @@ function home(s) {
       el("progress", { value: active.sent, max: active.total }),
       el("div", { class: "mute" }, "Sends up to 50 every 10 minutes.")) : "",
     el("div", { class: "card" }, el("h2", {}, icon("tray"), " Outbox"), sentTable(s.campaigns.slice(0, 5)),
-      s.campaigns.length > 5 ? el("button", { type: "button", class: "plain", onclick: () => { view = "outbox"; load(); } }, "See all " + s.campaigns.length) : ""));
+      s.campaigns.length > 5 ? el("button", { type: "button", class: "plain", onclick: () => go("outbox") }, "See all " + s.campaigns.length) : ""));
 }
 
 let opened = "";
-const openMessage = (id) => { opened = id; view = "message"; load(); };
+const openMessage = (id) => go("message", { id });
 const states = { review: "Waiting for review", sending: "Sending", done: "Sent", stopped: "Stopped", queued: "Waiting", sent: "Sent", skipped: "Skipped" };
 const stateTag = (status) => el("span", { class: "tag" + (status.startsWith("failed") ? " stop" : status === "done" || status === "sent" ? " type" : "") }, status.startsWith("failed") ? "Failed" : states[status] || status);
 function sentTable(rows) {
@@ -312,14 +347,14 @@ function sentTable(rows) {
 function outbox(s) {
   const waiting = s.review ? el("div", { class: "card alert" }, el("h2", {}, icon("envelope-open"), " Waiting for your review"),
     el("button", { type: "button", class: "link", onclick: () => openMessage(s.review.id) }, s.review.subject), el("span", { class: "mute" }, " to " + s.review.total)) : "";
-  app.replaceChildren(
-    el("header", {}, el("h1", {}, icon("tray"), "Outbox"), button("arrow-left", "Back", () => { view = "home"; load(); })),
+  page([["Outbox"]],
+    el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
     waiting, el("div", { class: "card" }, sentTable(s.campaigns)));
 }
 async function message(s) {
   const m = await api("campaign?id=" + encodeURIComponent(opened));
   if (view !== "message") return;
-  if (m.error) return app.replaceChildren(el("div", { class: "card" }, m.error, " ", button("arrow-left", "Outbox", () => { view = "outbox"; load(); })));
+  if (m.error) return page([["Outbox", () => go("outbox")], ["Not found"]], el("div", { class: "card" }, m.error));
   const frame = el("iframe", { class: "preview", sandbox: "", title: "The message as sent" });
   frame.srcdoc = m.html;
   const table = el("div", {}), count = (test) => m.people.filter(test).length;
@@ -335,9 +370,9 @@ async function message(s) {
       found.length > 200 ? el("p", { class: "mute" }, "First 200 of " + found.length + " shown. Search to find anyone else.") : "");
   };
   search.addEventListener("input", show);
-  app.replaceChildren(
-    el("header", {}, el("h1", {}, icon("envelope-simple"), m.subject), stateTag(m.status), button("arrow-left", "Outbox", () => { view = "outbox"; load(); })),
-    el("div", { class: "card" }, el("p", { class: "mute" }, "From " + m.from + " · " + new Date(m.created).toLocaleString() + " · " +
+  page([["Outbox", () => go("outbox")], [m.subject]],
+    el("header", {}, el("h1", {}, icon("envelope-simple"), m.subject), stateTag(m.status)),
+    el("div", { class: "card" }, el("p", { class: "mute" }, "From " + m.fromName + " <" + m.from + "> · " + new Date(m.created).toLocaleString() + " · " +
       (m.bcc ? "BCC: " + m.people.length + " people, none can see each other" : "To: " + (m.people[0]?.email || ""))), frame),
     el("div", { class: "card" }, el("h2", {}, icon("users"), " " + m.people.length + (m.people.length === 1 ? " recipient" : " recipients")),
       el("p", { class: "mute" }, count((p) => p.status === "sent") + " sent · " + count((p) => p.opens) + " opened · " + count((p) => p.clicks) + " clicked · " + count((p) => p.status.startsWith("failed")) + " failed"),
@@ -418,6 +453,8 @@ function contacts(d, s) {
     filter.page = Math.min(filter.page || 0, pages - 1);
     const here = found.slice(filter.page * size, (filter.page + 1) * size);
     showSide(); showBar(found);
+    app.querySelector(".crumbs")?.replaceWith(filter.list ? crumbs(["Contacts", () => narrow({ list: "" })], [filter.list]) : crumbs(["Contacts"]));
+    if (view === "contacts" && location.hash !== address()) history.replaceState(null, "", address() || location.pathname);
     const turn = (n, name, label) => { const b = button(name, label, () => { filter.page = n; show(); }); b.disabled = n < 0 || n >= pages; return b; };
     results.replaceChildren(here.length ? el("table", {},
       el("tr", {}, el("th", { class: "box" }, tick(here.every((c) => picked.has(c.email)), (on) => { here.forEach((c) => (on ? picked.add(c.email) : picked.delete(c.email))); show(); }, "Select this page")),
@@ -437,8 +474,8 @@ function contacts(d, s) {
   const adding = el("div", { class: "card", hidden: "" }, el("h2", {}, icon("user-plus"), " Add people"), file, box,
     button("plus", "Add", async () => added(await api("import", { text: box.value })), "primary"));
   const block = el("textarea", { rows: "2", placeholder: "Addresses to never email" });
-  app.replaceChildren(
-    el("header", {}, el("h1", {}, icon("address-book"), "Contacts"), button("user-plus", "Add people", () => { adding.hidden = !adding.hidden; }), button("arrow-left", "Back", () => { view = "home"; load(); })),
+  page([["Contacts"]],
+    el("header", {}, el("h1", {}, icon("address-book"), "Contacts"), button("user-plus", "Add people", () => { adding.hidden = !adding.hidden; })),
     note ? el("div", { class: "card note", role: "status" }, note) : "",
     adding,
     el("div", { class: "split" }, side, el("div", {}, main,
@@ -546,8 +583,8 @@ function branding(s) {
     const r = await api("brand", { brand: { font: font.value, color: color.value, accent: accent.value, address: now.address, signature: sign.textContent.trim() || sign.querySelector("img") ? clean(sign.innerHTML) : "" } });
     out.textContent = r.ok ? "Saved." : r.error;
   };
-  app.replaceChildren(
-    el("header", {}, el("h1", {}, icon("signature"), "Brand & signature"), button("arrow-left", "Back", () => { view = "home"; load(); })),
+  page([["Brand & signature"]],
+    el("header", {}, el("h1", {}, icon("signature"), "Brand & signature")),
     el("div", { class: "card" }, el("h2", {}, icon("paint-brush"), "Look"), el("div", { class: "row" }, el("label", {}, "Font ", font), el("label", {}, "Text ", color), el("label", {}, "Buttons ", accent))),
     el("div", { class: "card" }, el("h2", {}, icon("signature"), "Signature"), sign, el("div", { class: "row", style: "margin-top:14px" }, button("check", "Save", save, "primary")), out));
 }
@@ -555,10 +592,6 @@ function branding(s) {
 function compose(s) {
   draft.address = draft.address || s.address || s.brand?.address || "";
   brand = s.brand || {};
-  if (!draft.blocks && s.template) {
-    const t = structuredClone(s.template);
-    Object.assign(draft, { blocks: t.blocks, subject: draft.subject || t.subject || "", preview: draft.preview || t.preview || "", to: draft.to || t.to || "" });
-  }
   draft.blocks = draft.blocks || [{ type: "text", value: "" }];
   const field = (tag, key, attrs) => { const n = el(tag, attrs); n.value = draft[key] || ""; n.addEventListener("input", () => { draft[key] = n.value; refresh(); }); return n; };
   const out = el("p", { role: "alert" }, "");
@@ -576,7 +609,7 @@ function compose(s) {
     chip.setAttribute("aria-pressed", String(draft.lists.has(name)));
     return chip;
   }));
-  const from = el("strong", {}, s.sender), shownSubject = el("div", { style: "font-size:18px;font-weight:600" }), shownPreview = el("div", { class: "mute" });
+  shownSubject = el("div", { style: "font-size:18px;font-weight:600" }), shownPreview = el("div", { class: "mute" });
   const frame = el("iframe", { class: "preview", sandbox: "", title: "Preview" }); // sandboxed: pasted HTML cannot run here
   let later_;
   function refresh() {
@@ -586,8 +619,8 @@ function compose(s) {
     shownPreview.textContent = draft.preview;
     clearTimeout(later_);
     later_ = setTimeout(() => {
-      const foot = '<p style="font:12px Arial;color:#777">' + esc(draft.address || "Your mailing address") + "<br><u>Unsubscribe</u></p>";
-      frame.srcdoc = '<body style="margin:16px">' + (messageHtml() || '<p style="font:14px Arial;color:#999">Your message shows here.</p>') + foot;
+      const foot = '<p style="font:12px Arial;color:#777">' + esc(draft.address) + "<br><u>Unsubscribe</u></p>";
+      frame.srcdoc = '<body style="margin:16px">' + messageHtml() + foot;
     }, 200);
   }
   const device = (name, label, cls) => button(name, label, () => { frame.className = "preview " + cls; }, "chip");
@@ -596,15 +629,16 @@ function compose(s) {
     if (!draft.subject.trim() || !html) return (out.textContent = "Write a subject and a message.");
     if (!to.length) return (out.textContent = "Choose a list or type an address.");
     out.textContent = "Sending you the draft...";
-    const r = await api("send", { subject: draft.subject, body: html, address: draft.address, to: to.join("\n") });
+    const r = await api("send", { fromName: draft.fromName || "", subject: draft.subject, body: html, address: draft.address, to: to.join("\n") });
     if (!r.ok) return (out.textContent = r.error);
-    Object.assign(draft, { subject: "", preview: "", to: "", blocks: null, lists: new Set() }); view = "home"; load();
+    Object.assign(draft, { fromName: "", subject: "", preview: "", to: "", blocks: null, lists: new Set() }); view = "home"; load();
   };
   const section = (n, title, ...kids) => el("section", { class: "card" }, el("h2", {}, el("span", { class: "step" }, String(n)), title), ...kids);
-  app.replaceChildren(
-    el("header", {}, el("h1", {}, icon("pencil-simple"), "New campaign"), button("arrow-left", "Back", () => { view = "home"; load(); })),
+  const columns = (left, right) => el("div", { class: "compose" }, el("div", {}, ...left), el("div", { class: "out" }, right));
+  const left = [
     section(1, "To", chips, el("label", {}, "Anyone else", field("textarea", "to", { rows: "2", placeholder: "Paste addresses (optional)" })), total),
-    section(2, "Subject", el("p", { class: "mute" }, "From ", from),
+    section(2, "Subject", el("label", {}, "From name", field("input", "fromName", { placeholder: s.fromName, maxlength: "80" })),
+      el("p", { class: "mute" }, "Sent from " + s.sender + ". The From name is what people see in their inbox."),
       el("label", {}, "Subject line", field("input", "subject", {})),
       el("label", {}, "Preview text (the grey words after the subject in an inbox)", field("input", "preview", {}))),
     section(3, "Message", builder(refresh),
@@ -612,14 +646,16 @@ function compose(s) {
         button("signature", "Brand & signature", () => { view = "brand"; load(); }, "chip"),
         button("floppy-disk", "Save as my template", async () => {
           const r = await api("template", { template: { subject: draft.subject, preview: draft.preview, blocks: draft.blocks } });
-          out.textContent = r.ok ? "Saved. New campaigns start from this." : r.error;
+          out.textContent = r.ok ? "Saved. Use my template brings it back." : r.error;
         }, "chip"),
-        button("file", "Start blank", () => { Object.assign(draft, { subject: "", preview: "", to: "", blocks: [{ type: "text", value: "" }] }); compose(s); }, "chip"))),
-    section(4, "Review", el("div", { class: "row", style: "margin-bottom:14px" }, device("desktop", "Computer", ""), device("device-mobile", "Phone", "phone")),
+        s.template ? button("file-text", "Use my template", () => { const t = structuredClone(s.template); Object.assign(draft, { blocks: t.blocks, subject: t.subject || "", preview: t.preview || "" }); compose(s); }, "chip") : null,
+        button("file", "Clear", () => { Object.assign(draft, { subject: "", preview: "", to: "", blocks: [{ type: "text", value: "" }] }); compose(s); }, "chip")))];
+  const right = section(4, "Review", el("div", { class: "row", style: "margin-bottom:14px" }, device("desktop", "Computer", ""), device("device-mobile", "Phone", "phone")),
       el("div", { class: "mail-head" }, shownSubject, shownPreview), frame,
       el("label", { style: "margin-top:18px" }, "Your mailing address (shown at the bottom)", field("input", "address", {})),
       el("p", { class: "mute" }, "You get a draft first. Nothing goes to anyone else until you confirm it."),
-      el("div", { class: "row" }, button("paper-plane-tilt", "Email me the draft", send, "primary")), out));
+      el("div", { class: "row" }, button("paper-plane-tilt", "Email me the draft", send, "primary")), out);
+  page([["New campaign"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New campaign")), columns(left, right));
   api("contacts").then((d) => { lists = listsOf(d.contacts || []); drawChips(); refresh(); });
   refresh();
 }
@@ -632,7 +668,9 @@ async function load() {
   if (s.status === 401) return hosted ? login(s.sender) : start();
   // Once each time the app opens, without holding up the screen.
   if (!checked) { checked = true; api("google", {}).then(() => view === "contacts" && load()).catch(() => {}); }
-  app.classList.toggle("wide", view === "contacts");
+  sender = s.sender;
+  if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
+  app.classList.toggle("wide", view === "contacts" || view === "new");
   if (view === "new") return compose(s);
   if (view === "brand") return branding(s);
   if (view === "outbox") return outbox(s);
@@ -642,5 +680,7 @@ async function load() {
   if (Date.now() - counted > 3e5) { counted = Date.now(); api("allowance", {}).then((a) => a.checked !== s.checked && view === "home" && load()).catch(() => {}); }
   timer = setTimeout(() => { if (!document.activeElement.matches("textarea, input")) load(); }, 15000);
 }
+window.addEventListener("popstate", () => { readAddress(); load(); });
+readAddress();
 load();
 </script></body></html>

@@ -139,4 +139,5 @@ const seen = await (await call("/api/campaign?id=" + list[0].id)).json();
 assert.deepEqual([seen.subject, seen.people.length, typeof seen.html], [list[0].subject, list[0].total, "string"]);
 assert.match(buildMessage({ from: "me@x.org", to: "you@y.org", bcc: true, subject: "s", text: "t", html: "h" }), /\r\nTo: <me@x\.org>\r\n/);
 assert.doesNotMatch(buildMessage({ from: "me@x.org", to: "you@y.org", bcc: true, subject: "s", text: "t", html: "h" }), /you@y/);
+assert.match(buildMessage({ from: "me@x.org", fromName: 'Ann, at "GYT"', to: "you@y.org", subject: "s", text: "t", html: "h" }), /^From: "Ann, at \\"GYT\\"" <me@x\.org>\r\n/);
 console.log("app tests passed");
