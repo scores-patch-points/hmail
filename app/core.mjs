@@ -63,6 +63,7 @@ export function render(body, address, base, sendId, fromName) {
   return { unsubscribe: stop, text: body + "\n\n" + footer, html: `<div>${html.replace(/\n/g, "<br>")}</div>` + end };
 }
 
+const linkBase = (env, url) => env.LINK_BASE || url.origin;
 const nameFor = async (env, id) => (await get(env, "from:" + id)) || env.FROM_NAME || env.SENDER;
 const sentToday = async (env) =>
   (await q(env, "SELECT COUNT(*) AS n FROM sends WHERE sent_at > ?", new Date(Date.now() - 864e5).toISOString()).first()).n;
@@ -509,11 +510,11 @@ async function route(req, env, later) {
     await set(env, "address", address);
     const shown = String(body.fromName || "").trim().slice(0, 80) || env.FROM_NAME || env.SENDER;
     if (/[\r\n<>]/.test(shown)) return json({ error: "The From name cannot contain < or > or line breaks." }, 400);
-    await set(env, "base", url.origin);
+    await set(env, "base", linkBase(env, url));
     if (b === "test") {
       try {
         const session = await smtpSession(await env.openSocket(), env.SENDER, await open(env, await get(env, "password")));
-        await session.send(env.SENDER, buildMessage({ from: env.SENDER, fromName: env.FROM_NAME || env.SENDER, to: env.SENDER, subject: "[Test] " + subject, ...render(text, address, url.origin, "test", env.FROM_NAME || env.SENDER) }));
+        await session.send(env.SENDER, buildMessage({ from: env.SENDER, fromName: env.FROM_NAME || env.SENDER, to: env.SENDER, subject: "[Test] " + subject, ...render(text, address, linkBase(env, url), "test", env.FROM_NAME || env.SENDER) }));
         await session.quit();
       } catch (e) {
         return json({ error: "Test failed: " + e.message }, 502);
@@ -533,8 +534,8 @@ async function route(req, env, later) {
       q(env, "INSERT INTO sends (id, campaign, email, status) SELECT lower(hex(randomblob(16))), ?, value, 'queued' FROM json_each(?)", id, JSON.stringify(to)),
       q(env, "INSERT INTO reviews (campaign, code, link, tries) VALUES (?, ?, ?, 0)", id, code, link),
     ]);
-    const fromName = env.FROM_NAME || env.SENDER, approve = `${url.origin}/approve/${id}/${link}`;
-    const draft = render(text, address, url.origin, null, fromName);
+    const fromName = env.FROM_NAME || env.SENDER, approve = `${linkBase(env, url)}/approve/${id}/${link}`;
+    const draft = render(text, address, linkBase(env, url), null, fromName);
     const note = `NOT SENT YET. This goes to ${to.length} people after you confirm it.\nYour code: ${code}\nType it in hmail, or open: ${approve}`;
     const banner = `<div style="background:#fff4e5;border:1px solid #f3c27a;padding:12px;font:15px system-ui">NOT SENT YET. This goes to ${to.length} people after you confirm it.<br>Your code: <b>${code}</b><br>Type it in hmail, or <a href="${approve}">open the confirm page</a>.</div>`;
     try {

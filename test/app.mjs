@@ -140,4 +140,8 @@ assert.deepEqual([seen.subject, seen.people.length, typeof seen.html], [list[0].
 assert.match(buildMessage({ from: "me@x.org", to: "you@y.org", bcc: true, subject: "s", text: "t", html: "h" }), /\r\nTo: <me@x\.org>\r\n/);
 assert.doesNotMatch(buildMessage({ from: "me@x.org", to: "you@y.org", bcc: true, subject: "s", text: "t", html: "h" }), /you@y/);
 assert.match(buildMessage({ from: "me@x.org", fromName: 'Ann, at "Co"', to: "you@y.org", subject: "s", text: "t", html: "h" }), /^From: "Ann, at \\"Co\\"" <me@x\.org>\r\n/);
+env.LINK_BASE = "https://nice.example/hmail";
+await post("/api/discard", {});
+await post("/api/send", { subject: "Linked", body: "see https://x.org", address: "1 St", to: "a@b.org" });
+assert(delivered.at(-1).message.split("\r\n").filter((l) => /^[A-Za-z0-9+\/=]+$/.test(l)).map((l) => Buffer.from(l, "base64").toString()).join("").includes("https://nice.example/hmail/approve/"));
 console.log("app tests passed");
