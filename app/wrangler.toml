@@ -1,0 +1,22 @@
+# For publishing a mailer by hand with wrangler. The website does not need this file.
+name = "hmail"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+SENDER = "you@yourdomain.com"
+FROM_NAME = "Your organization"
+
+[[durable_objects.bindings]]
+name = "CLOCK"
+class_name = "Clock"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Clock"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hmail"
+
+# Secrets, set with `wrangler secret put`: APP_KEY (32 random bytes, base64), and optionally SHEET_URL, SHEET_KEY, SHEET_PAGE
