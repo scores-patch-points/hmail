@@ -32,7 +32,7 @@ export async function sentLastDay(socket, user, password) {
     let people = 0;
     for (let i = 0; i < ids.length; i += 200) {
       const got = await command("FETCH " + ids.slice(i, i + 200).join(",") + " (BODY.PEEK[HEADER.FIELDS (TO CC BCC)])");
-      for (const message of got.split(/^\* \d+ FETCH /m).slice(1)) people += Math.max(1, new Set((message.match(/[^\s<>,;:"'()]+@[^\s<>,;:"'()]+/g) || []).map((a) => a.toLowerCase())).size);
+      for (const message of got.split(/^\* \d+ FETCH /m).slice(1)) people += Math.max(1, new Set((message.match(/[^\s<>,;:"'()]+@[^\s<>,;:"'()]+/g) || []).map((a) => a.toLowerCase()).filter((a) => a !== user.toLowerCase())).size);
     }
     return people;
   } finally {

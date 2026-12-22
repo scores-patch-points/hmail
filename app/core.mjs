@@ -112,10 +112,11 @@ async function sendBatch(env, campaign) {
   try {
     if (results.length) session = await smtpSession(await env.openSocket(), env.SENDER, await open(env, sealed));
     const address = await get(env, "address"), base = await get(env, "base");
+    const bcc = (await q(env, "SELECT COUNT(*) AS n FROM sends WHERE campaign = ?", campaign.id).first()).n > 1; // bulk never names anyone
     for (; i < results.length; i++) {
       const { id, email } = results[i];
       try {
-        await session.send(email, buildMessage({ from: env.SENDER, fromName: env.FROM_NAME || env.SENDER, to: email, subject: campaign.subject, ...render(campaign.body, address, base, id, env.FROM_NAME || env.SENDER) }));
+        await session.send(email, buildMessage({ from: env.SENDER, fromName: env.FROM_NAME || env.SENDER, to: email, bcc, subject: campaign.subject, ...render(campaign.body, address, base, id, env.FROM_NAME || env.SENDER) }));
         done.push(q(env, "UPDATE sends SET status = 'sent', sent_at = ? WHERE id = ?", now(), id));
       } catch (e) {
         // Over Google's limit is not this person's fault: stop, and keep everyone queued.
@@ -295,14 +296,19 @@ async function readGoogle(env) {
   const book = `https://www.googleapis.com/carddav/v1/principals/${encodeURIComponent(env.SENDER)}/lists/default/`;
   const authorization = "Basic " + b64(new TextEncoder().encode(env.SENDER + ":" + (await open(env, sealed))));
   const report = async (body, depth = "1") => {
-    const r = await (env.fetch || fetch)(book, { method: "REPORT", headers: { authorization, "content-type": "application/xml; charset=utf-8", depth }, body });
+    const r = await (env.fetch || fetch)(book, { method: "REPORT", headers: { authorization, "content-type": "application/xml; charset=utf-8", depth, "user-agent": "hmail" }, body });
     return { status: r.status, text: await r.text() };
   };
   const changes = (since) => report(`<?xml version="1.0"?><d:sync-collection xmlns:d="DAV:"><d:sync-token>${esc(since)}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`, "0");
   const since = (await get(env, "contacts_token")) || "";
   let res = await changes(since);
   if (since && res.status >= 400 && res.status !== 401) res = await changes(""); // an old marker: read everything again
-  if (res.status !== 207) throw new Error(res.status === 401 ? "Google did not accept the app password for contacts." : "Google Contacts answered " + res.status + ".");
+  if (res.status === 400) {
+    const all = await (env.fetch || fetch)(book, { method: "PROPFIND", headers: { authorization, "content-type": "application/xml; charset=utf-8", depth: "1", "user-agent": "hmail" }, body: `<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>` });
+    res = { status: all.status, text: await all.text() };
+  }
+  const said = () => res.text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+  if (res.status !== 207) throw new Error(res.status === 401 ? "Google did not accept the app password for contacts." : "Google Contacts answered " + res.status + ". " + said());
   const changed = tags(res.text, "response").filter((r) => /getetag/i.test(r) && !/ 404 /.test(r)).map((r) => tags(r, "href")[0]).filter((h) => h && !h.endsWith("/"));
   const cards = [];
   for (let i = 0; i < changed.length; i += 200) {
@@ -419,6 +425,17 @@ async function route(req, env, later) {
       linked: !!(await get(env, "contacts_link")), synced: await get(env, "contacts_synced"),
       google: await get(env, "google_checked"), googleError: await get(env, "google_error"),
     });
+  }
+  if (b === "campaign") {
+    const id = url.searchParams.get("id") || "";
+    const found = await q(env, "SELECT id, subject, body, created, status FROM campaigns WHERE id = ?", id).first();
+    if (!found) return json({ error: "That message is gone." }, 404);
+    const people = (await q(env, `SELECT s.email, s.status, s.sent_at, (SELECT name FROM contacts t WHERE t.email = s.email LIMIT 1) AS name,
+      (SELECT COUNT(*) FROM events e WHERE e.id = s.id AND e.type = 'open') AS opens,
+      (SELECT COUNT(*) FROM events e WHERE e.id = s.id AND e.type = 'click') AS clicks,
+      s.email IN (SELECT email FROM blocked) AS blocked FROM sends s WHERE s.campaign = ? ORDER BY s.email`, id).all()).results;
+    const { body, ...head } = found;
+    return json({ ...head, from: env.SENDER, bcc: people.length > 1, people, html: render(body, (await get(env, "address")) || "", url.origin, null, env.FROM_NAME || env.SENDER).html });
   }
   if (req.method !== "POST") return json({ error: "Not found" }, 404);
   const body = await req.json();

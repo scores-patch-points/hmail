@@ -72,6 +72,9 @@ td.box,th.box{width:34px}tr.picked td{background:var(--tint)}
 button.plain{border:0;background:none;padding:2px 0;color:var(--mute);font-weight:400;font-size:13px;box-shadow:none}button.plain:hover{color:var(--accent);background:none}
 .tags{display:flex;gap:5px;flex-wrap:wrap}.tag{font-size:12px;padding:2px 9px;border-radius:99px;background:#f0efeb;white-space:nowrap}.tag.type{background:var(--tint);color:var(--accent-ink)}.tag.stop{background:#fdecec;color:#a33030}
 .pager{justify-content:center;margin-top:12px}.sync{margin:0 6px 8px}.empty{text-align:center;padding:30px 0}
+table.clickable tr:not(:first-child){cursor:pointer}table.clickable tr:not(:first-child):hover td{background:var(--tint)}
+button.link{border:0;background:none;padding:0;box-shadow:none;font-weight:600;text-align:left}button.link:hover{background:none;color:var(--accent)}
+header h1{min-width:0}
 .mail-head{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
 @media(max-width:640px){main{padding:18px 14px 48px}.stats{grid-template-columns:1fr;gap:0}.card{padding:18px}}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
@@ -269,7 +272,8 @@ function home(s) {
   const code = el("input", { inputmode: "numeric", autocomplete: "off", placeholder: "Code from the draft", style: "max-width:200px;margin:0" });
   const wrong = el("p", { role: "alert" });
   const review = s.review ? el("div", { class: "card alert" }, el("h2", {}, icon("envelope-open"), " Waiting for your review"),
-    el("p", {}, el("strong", {}, s.review.subject), " to " + s.review.total + " people. The draft is in " + s.sender + "."),
+    el("p", {}, el("strong", {}, s.review.subject), " to " + s.review.total + (s.review.total === 1 ? " person" : " people, as BCC") + ". The draft is in " + s.sender + ". ",
+      el("button", { type: "button", class: "plain", onclick: () => openMessage(s.review.id) }, "See the message and who gets it")),
     el("div", { class: "row" }, code, button("paper-plane-tilt", "Confirm and send", async () => {
       const r = await api("approve", { id: s.review.id, code: code.value });
       r.ok ? load() : (wrong.textContent = r.error);
@@ -279,7 +283,7 @@ function home(s) {
       button("sign-out", "Sign out", async () => { await api("logout", {}); localStorage.removeItem("token:" + server); load(); })),
     s.error ? el("div", { class: "card alert", role: "alert" }, icon("warning"), " " + s.error) : "",
     review,
-    el("p", { class: "row" }, button("plus", "New campaign", () => { view = "new"; load(); }, "primary"), button("signature", "Brand & signature", () => { view = "brand"; load(); }), button("address-book", "Contacts", () => { view = "contacts"; note = ""; load(); })),
+    el("p", { class: "row" }, button("plus", "New campaign", () => { view = "new"; load(); }, "primary"), button("signature", "Brand & signature", () => { view = "brand"; load(); }), button("tray", "Outbox", () => { view = "outbox"; load(); }), button("address-book", "Contacts", () => { view = "contacts"; note = ""; load(); })),
     el("div", { class: "stats" },
       stat("paper-plane-tilt", s.paused ? "Paused: Gmail limit reached" : "Sent in the last 24 hours" + (s.checked ? "" : " (from here)"), s.today + " / " + s.cap),
       stat("envelope-open", "Opened", pct(s.campaigns.reduce((n, c) => n + c.opened, 0), sent)),
@@ -289,11 +293,56 @@ function home(s) {
         button("stop-circle", "Stop", async () => { if (confirm("Stop sending this campaign?")) { await api("stop", {}); load(); } })),
       el("progress", { value: active.sent, max: active.total }),
       el("div", { class: "mute" }, "Sends up to 50 every 10 minutes.")) : "",
-    el("div", { class: "card" }, el("h2", {}, "Campaigns"),
-      s.campaigns.length ? el("table", {},
-        el("tr", {}, ...["Name", "Date", "Sent", "Opened", "Clicked", "Status"].map((h) => el("th", {}, h))),
-        ...s.campaigns.map((c) => el("tr", {}, ...[c.subject, day(c.created), c.sent + " / " + c.total, c.opened + " (" + pct(c.opened, c.sent) + ")", c.clicked + " (" + pct(c.clicked, c.sent) + ")", c.status].map((v) => el("td", {}, String(v))))))
-        : el("p", { class: "mute" }, "No campaigns yet.")));
+    el("div", { class: "card" }, el("h2", {}, icon("tray"), " Outbox"), sentTable(s.campaigns.slice(0, 5)),
+      s.campaigns.length > 5 ? el("button", { type: "button", class: "plain", onclick: () => { view = "outbox"; load(); } }, "See all " + s.campaigns.length) : ""));
+}
+
+let opened = "";
+const openMessage = (id) => { opened = id; view = "message"; load(); };
+const states = { review: "Waiting for review", sending: "Sending", done: "Sent", stopped: "Stopped", queued: "Waiting", sent: "Sent", skipped: "Skipped" };
+const stateTag = (status) => el("span", { class: "tag" + (status.startsWith("failed") ? " stop" : status === "done" || status === "sent" ? " type" : "") }, status.startsWith("failed") ? "Failed" : states[status] || status);
+function sentTable(rows) {
+  if (!rows.length) return el("p", { class: "mute" }, "Nothing sent yet.");
+  return el("table", { class: "clickable" }, el("tr", {}, ...["Subject", "Date", "Sent", "Opened", "Clicked", ""].map((h) => el("th", {}, h))),
+    ...rows.map((c) => el("tr", { onclick: () => openMessage(c.id) },
+      el("td", {}, el("button", { type: "button", class: "link" }, c.subject)),
+      ...[day(c.created), c.sent + " / " + c.total, c.opened + " (" + pct(c.opened, c.sent) + ")", c.clicked + " (" + pct(c.clicked, c.sent) + ")"].map((v) => el("td", {}, String(v))),
+      el("td", {}, stateTag(c.status)))));
+}
+function outbox(s) {
+  const waiting = s.review ? el("div", { class: "card alert" }, el("h2", {}, icon("envelope-open"), " Waiting for your review"),
+    el("button", { type: "button", class: "link", onclick: () => openMessage(s.review.id) }, s.review.subject), el("span", { class: "mute" }, " to " + s.review.total)) : "";
+  app.replaceChildren(
+    el("header", {}, el("h1", {}, icon("tray"), "Outbox"), button("arrow-left", "Back", () => { view = "home"; load(); })),
+    waiting, el("div", { class: "card" }, sentTable(s.campaigns)));
+}
+async function message(s) {
+  const m = await api("campaign?id=" + encodeURIComponent(opened));
+  if (view !== "message") return;
+  if (m.error) return app.replaceChildren(el("div", { class: "card" }, m.error, " ", button("arrow-left", "Outbox", () => { view = "outbox"; load(); })));
+  const frame = el("iframe", { class: "preview", sandbox: "", title: "The message as sent" });
+  frame.srcdoc = m.html;
+  const table = el("div", {}), count = (test) => m.people.filter(test).length;
+  const search = el("input", { type: "search", placeholder: "Find a recipient", "aria-label": "Find a recipient" });
+  const show = () => {
+    const words = search.value.toLowerCase(), found = m.people.filter((p) => (p.email + " " + (p.name || "")).toLowerCase().includes(words));
+    table.replaceChildren(el("table", {}, el("tr", {}, ...["Recipient", "Status", "Opened", "Clicked"].map((h) => el("th", {}, h))),
+      ...found.slice(0, 200).map((p) => el("tr", {},
+        el("td", {}, el("div", { class: "who" }, el("div", {}, el("b", {}, p.name || p.email), p.name ? el("small", {}, p.email) : ""))),
+        el("td", {}, stateTag(p.status), p.blocked ? el("span", { class: "tag stop" }, "Do not email") : "",
+          el("small", { class: "mute" }, p.status.startsWith("failed") ? " " + p.status.slice(8) : p.sent_at ? " " + new Date(p.sent_at).toLocaleString() : "")),
+        el("td", {}, p.opens ? "Yes" : "-"), el("td", {}, p.clicks ? "Yes" : "-")))),
+      found.length > 200 ? el("p", { class: "mute" }, "First 200 of " + found.length + " shown. Search to find anyone else.") : "");
+  };
+  search.addEventListener("input", show);
+  app.replaceChildren(
+    el("header", {}, el("h1", {}, icon("envelope-simple"), m.subject), stateTag(m.status), button("arrow-left", "Outbox", () => { view = "outbox"; load(); })),
+    el("div", { class: "card" }, el("p", { class: "mute" }, "From " + m.from + " · " + new Date(m.created).toLocaleString() + " · " +
+      (m.bcc ? "BCC: " + m.people.length + " people, none can see each other" : "To: " + (m.people[0]?.email || ""))), frame),
+    el("div", { class: "card" }, el("h2", {}, icon("users"), " " + m.people.length + (m.people.length === 1 ? " recipient" : " recipients")),
+      el("p", { class: "mute" }, count((p) => p.status === "sent") + " sent · " + count((p) => p.opens) + " opened · " + count((p) => p.clicks) + " clicked · " + count((p) => p.status.startsWith("failed")) + " failed"),
+      search, table));
+  show();
 }
 
 const listsOf = (contacts) => {
@@ -532,7 +581,7 @@ function compose(s) {
   let later_;
   function refresh() {
     const n = everyone().length;
-    total.textContent = n + (n === 1 ? " person" : " people") + " will get this · " + s.left + " left today" + (n > s.left ? ". The rest go out over the next days." : "");
+    total.textContent = n + (n === 1 ? " person" : " people") + " will get this" + (n > 1 ? " as BCC" : "") + " · " + s.left + " left today" + (n > s.left ? ". The rest go out over the next days." : "");
     shownSubject.textContent = draft.subject || "No subject yet";
     shownPreview.textContent = draft.preview;
     clearTimeout(later_);
@@ -586,6 +635,8 @@ async function load() {
   app.classList.toggle("wide", view === "contacts");
   if (view === "new") return compose(s);
   if (view === "brand") return branding(s);
+  if (view === "outbox") return outbox(s);
+  if (view === "message") return message(s);
   if (view === "contacts") return contacts(await api("contacts"), s);
   home(s);
   if (Date.now() - counted > 3e5) { counted = Date.now(); api("allowance", {}).then((a) => a.checked !== s.checked && view === "home" && load()).catch(() => {}); }

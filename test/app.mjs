@@ -1,6 +1,7 @@
 const root = new URL("..", import.meta.url).href.replace(/\/$/, "");
 import assert from "node:assert"; import fs from "node:fs";
 import { db, mailServer, delivered, DEMO_PASSWORD } from "./fake.mjs";
+const { buildMessage } = await import(root + "/app/smtp.mjs");
 const { handle, tick } = await import(root + "/app/core.mjs");
 const SENDER = "sender@example.org";
 const env = { SENDER, DB: db(new URL(root + "/app/schema.sql")), APP_KEY: Buffer.alloc(32, 1).toString("base64"), openSocket: await mailServer(SENDER) };
@@ -133,4 +134,9 @@ const gmail = () => {
 env.openImap = async () => gmail();
 const counted = await post("/api/allowance", {});
 assert.deepEqual([counted.today >= 3, counted.left, counted.problem], [true, counted.cap - counted.today, null]);
+const list = (await (await call("/api/state")).json()).campaigns;
+const seen = await (await call("/api/campaign?id=" + list[0].id)).json();
+assert.deepEqual([seen.subject, seen.people.length, typeof seen.html], [list[0].subject, list[0].total, "string"]);
+assert.match(buildMessage({ from: "me@x.org", to: "you@y.org", bcc: true, subject: "s", text: "t", html: "h" }), /\r\nTo: <me@x\.org>\r\n/);
+assert.doesNotMatch(buildMessage({ from: "me@x.org", to: "you@y.org", bcc: true, subject: "s", text: "t", html: "h" }), /you@y/);
 console.log("app tests passed");
