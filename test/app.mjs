@@ -163,6 +163,10 @@ const mail = () => {
     if (line.includes(" LIST ")) push('* LIST (\\HasNoChildren \\All) "/" "[Gmail]/All Mail"\r\n');
     if (line.includes(" EXAMINE ")) { folder = line.includes("hmail-history") ? "history" : "all"; push("* OK [UIDNEXT 20] next\r\n"); }
     if (line.includes('"from:back@agency.gov OR')) { push("* SEARCH 9\r\n" + tag + " OK done\r\n"); return; }
+    if (line.includes("X-GM-THRID")) {
+      const one = (uid, day, from, to) => `* ${uid} FETCH (UID ${uid} X-GM-THRID 555 INTERNALDATE "${day}-Dec-2026 09:00:00 +0000" BODY[HEADER.FIELDS (FROM TO CC AUTO-SUBMITTED)] {40}\r\nFrom: <${from}>\r\nTo: <${to}>\r\n\r\n)\r\n`;
+      push(one(7, "01", env.SENDER, "back@agency.gov") + one(8, "02", "back@agency.gov", env.SENDER) + tag + " OK done\r\n"); return;
+    }
     if (line.includes("UID SEARCH")) {
       searches.push(line.trim());
       if (folder === "history") push("* SEARCH " + record.map((_, i) => i + 1).join(" ") + "\r\n");
@@ -200,6 +204,10 @@ assert.equal((await (await call("/api/mail?uid=9")).json()).text, "See you at ni
 assert((await (await call("/api/person?email=a%22b%40c")).json()).error);
 const listed = (await post("/api/contacts")).contacts.filter((c) => (c.lists || "").split("\n").includes("Clients"));
 assert(listed.every((c) => (c.lists.includes("Active clients")) !== (c.lists.includes("Marketing"))), JSON.stringify(listed));
+const back = (await post("/api/contacts")).contacts.find((c) => c.email === "back@agency.gov");
+assert.equal(back.talks, 1); assert(back.heard.startsWith("2026-12-02"), back.heard); assert.equal(back.waiting, true);
+await post("/api/history", { now: true });
+assert.equal((await post("/api/contacts")).contacts.find((c) => c.email === "back@agency.gov").talks, 1, "reading twice must not count twice");
 if (process.env.KEEP_SEGMENTS) {
   const { segment } = await import(root + "/app/history.mjs");
   const one = await segment(null, { cursor: {}, traces: [["a@b.gov", "bounce", "2026-12-01T00:00:00Z", 1]] }), two = await segment(one.head, { cursor: {}, traces: [] });

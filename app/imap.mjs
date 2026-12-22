@@ -81,7 +81,7 @@ export async function readHistory(socket, user, password, cursor) {
   try {
     const box = await gmail.examine("All", '"[Gmail]/All Mail"');
     const top = Number(box.match(/\[UIDNEXT (\d+)\]/)?.[1] || 1) - 1;
-    const traces = [], next = { ...cursor };
+    const traces = [], threads = [], next = { ...cursor }, me = user.toLowerCase();
     let more = false;
     const walk = async (key, query, limit, size, part, read) => {
       const since = next[key] || 0;
@@ -102,7 +102,16 @@ export async function readHistory(socket, user, password, cursor) {
       const from = addresses(m.match(/^From:(.*(?:\r\n[ \t].*)*)/im)?.[1] || "").at(-1);
       if (from) traces.push([from, /^Auto-Submitted:\s*(?!no)\S/im.test(m) ? "auto" : "reply", at]);
     });
-    return { traces, cursor: next, more };
+    // Who wrote to whom in which conversation, ours included.
+    await walk("threads", "-in:drafts -in:chats", 1500, 250, "X-GM-THRID BODY.PEEK[HEADER.FIELDS (FROM TO CC AUTO-SUBMITTED)]", (m, at) => {
+      const thread = m.match(/X-GM-THRID (\d+)/)?.[1];
+      const line = (name) => addresses(m.match(new RegExp("^" + name + ":(.*(?:\\r\\n[ \\t].*)*)", "im"))?.[1] || "");
+      const from = line("From").at(-1);
+      if (!thread || !from) return;
+      if (from === me) for (const to of new Set([...line("To"), ...line("Cc")])) { if (to !== me) threads.push([to, thread, at, ""]); }
+      else if (!/^Auto-Submitted:\s*(?!no)\S/im.test(m)) threads.push([from, thread, "", at]);
+    });
+    return { traces, threads, cursor: next, more };
   } finally {
     await gmail.close();
   }

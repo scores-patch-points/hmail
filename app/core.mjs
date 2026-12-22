@@ -92,6 +92,13 @@ const allowance = async (env) => {
   return { cap, today, left: paused ? 0 : Math.max(0, cap - today), paused, checked: JSON.parse((await get(env, "gmail_sent")) || "null")?.at || null, problem: await get(env, "gmail_error") };
 };
 
+// When they last wrote, how many conversations went both ways, and whether the last word was theirs.
+async function measures(env, only) {
+  const rows = (await q(env, `SELECT email, sum(mine <> '' AND theirs <> '') AS talks, max(theirs) AS theirs, max(mine) AS mine FROM threads ${only ? "WHERE email = ?" : ""} GROUP BY email`, ...(only ? [only] : [])).all()).results;
+  const recent = new Date(Date.now() - 30 * 864e5).toISOString();
+  return new Map(rows.map((r) => [r.email, { talks: r.talks, heard: r.theirs || "", waiting: r.theirs > r.mine && r.theirs >= recent }]));
+}
+
 async function health(env) {
   const rows = (await q(env, `SELECT email, kind, at, n FROM traces UNION ALL
     SELECT lower(s.email), e.type, e.at, 1 FROM events e JOIN sends s ON s.id = e.id WHERE e.type IN ('open', 'click')`).all()).results;
@@ -126,7 +133,7 @@ const addTraces = (env, rows) => q(env, `INSERT INTO traces (email, kind, at, n)
 // Read once, then only what is new: the cursor says where we got to, here and in the record itself.
 async function scanHistory(env, asked) {
   const sealed = await get(env, "password"), last = JSON.parse((await get(env, "history")) || "null");
-  const fresh = !asked && last && !last.more && Date.now() - Date.parse(last.at) < 6e5;
+  const fresh = !asked && last && !last.more && Date.now() - Date.parse(last.at) < 6e5 && (await get(env, "history_cursor"))?.includes("threads");
   if (env.openImap && sealed && !fresh) {
     try {
       const password = await open(env, sealed);
@@ -156,6 +163,9 @@ async function scanHistory(env, asked) {
         await set(env, "history_head", made.head);
         await addTraces(env, [...sums.values()]);
       }
+      // Keeping the latest date on each side means reading a message twice changes nothing.
+      if (r.threads.length) await q(env, `INSERT INTO threads (email, thread, mine, theirs) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), max(json_extract(value, '$[2]')), max(json_extract(value, '$[3]'))
+        FROM json_each(?) WHERE true GROUP BY 1, 2 ON CONFLICT (email, thread) DO UPDATE SET mine = max(mine, excluded.mine), theirs = max(theirs, excluded.theirs)`, JSON.stringify(r.threads)).run();
       await set(env, "history_cursor", JSON.stringify(r.cursor));
       await set(env, "history", JSON.stringify({ at: now(), more: r.more }));
       await unset(env, "history_error");
@@ -494,11 +504,11 @@ async function route(req, env, later) {
     });
   }
   if (b === "contacts") {
-    const { found } = await health(env);
+    const { found } = await health(env), measured = await measures(env);
     return json({
       history: JSON.parse((await get(env, "history")) || "null"), historyError: await get(env, "history_error"),
       contacts: (await q(env, `SELECT c.email, c.name, c.type, c.email IN (SELECT email FROM blocked) AS blocked,
-        (SELECT group_concat(list, char(10)) FROM members m WHERE m.key = c.key) AS lists FROM contacts c ORDER BY c.email`).all()).results.map((c) => ({ ...c, health: found.get(c.email)?.state, why: found.get(c.email)?.why })),
+        (SELECT group_concat(list, char(10)) FROM members m WHERE m.key = c.key) AS lists FROM contacts c ORDER BY c.email`).all()).results.map((c) => ({ ...c, ...(measured.get(c.email.toLowerCase()) || { talks: 0, heard: "", waiting: false }), health: found.get(c.email)?.state, why: found.get(c.email)?.why })),
       linked: !!(await get(env, "contacts_link")), synced: await get(env, "contacts_synced"),
       google: await get(env, "google_checked"), googleError: await get(env, "google_error"),
     });
@@ -526,7 +536,7 @@ async function route(req, env, later) {
       const sends = (await q(env, `SELECT p.id AS campaign, p.subject, s.status, coalesce(s.sent_at, p.created) AS at,
         (SELECT COUNT(*) FROM events e WHERE e.id = s.id AND e.type = 'open') AS opens, (SELECT COUNT(*) FROM events e WHERE e.id = s.id AND e.type = 'click') AS clicks
         FROM sends s JOIN campaigns p ON p.id = s.campaign WHERE lower(s.email) = ? ORDER BY at DESC`, email).all()).results;
-      return json({ email, contact, ...found.get(contact?.email), sends, ...(await mailWith(await env.openImap(), env.SENDER, password, email, before)) });
+      return json({ email, contact, ...(await measures(env, email)).get(email), ...found.get(contact?.email), sends, ...(await mailWith(await env.openImap(), env.SENDER, password, email, before)) });
     } catch (e) { return json({ error: e.message }, 502); }
   }
   if (req.method !== "POST") return json({ error: "Not found" }, 404);

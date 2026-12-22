@@ -9,3 +9,4 @@ CREATE TABLE IF NOT EXISTS contacts (key TEXT PRIMARY KEY, email TEXT, name TEXT
 CREATE TABLE IF NOT EXISTS members (list TEXT, key TEXT, PRIMARY KEY (list, key));
 CREATE TABLE IF NOT EXISTS reviews (campaign TEXT PRIMARY KEY, code TEXT, link TEXT, tries INTEGER);
 CREATE TABLE IF NOT EXISTS traces (email TEXT, kind TEXT, at TEXT, n INTEGER, PRIMARY KEY (email, kind));
+CREATE TABLE IF NOT EXISTS threads (email TEXT, thread TEXT, mine TEXT, theirs TEXT, PRIMARY KEY (email, thread));

@@ -92,6 +92,7 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 @media(max-width:640px){main{padding:18px 14px 48px}.stats{grid-template-columns:1fr;gap:0}.card{padding:18px}}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
 .name{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:0;color:inherit}.name:hover b{text-decoration:underline}
+.figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
 .thread .msg small{grid-column:2/4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -356,6 +357,7 @@ function outbox(s) {
     el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
     waiting, el("div", { class: "card" }, sentTable(s.campaigns)));
 }
+const shortDay = (at) => at ? new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
 // Everything between you and one person: what you sent from here, and what is in the mailbox.
 async function person() {
   const who = opened, back = ["Contacts", () => go("contacts")];
@@ -391,6 +393,8 @@ async function person() {
     el("header", {}, el("h1", {}, icon("user"), name), button("paper-plane-tilt", "Write to them", () => { draft.lists = new Set(); draft.to = who; view = "new"; load(); }, "primary")),
     el("p", { class: "row mute" }, who, d.state ? el("span", { class: "tag", title: d.why }, d.state) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
       ...(c.lists || "").split("\n").filter((l) => l && l !== "All").map((l) => el("span", { class: "tag" }, l))),
+    el("div", { class: "row figures" }, ...[["Last heard from", shortDay(d.heard) || "Never"], ["Conversations", String(d.talks || 0)], ["Next move", d.waiting ? "Yours" : d.heard ? "Nothing waiting" : "-"]]
+      .map(([label, value]) => el("div", { class: "card figure" }, el("small", { class: "mute" }, label), el("b", {}, value)))),
     list, older,
     el("p", { class: "mute" }, d.total + (d.total === 1 ? " message" : " messages") + " in this mailbox. Mail in other accounts is not shown."));
   show();
@@ -441,8 +445,8 @@ function contacts(d, s) {
   const side = el("nav", { class: "side", "aria-label": "Lists" }), main = el("div", { class: "card people" }), bar = el("div", { class: "selbar" }), results = el("div", {});
   const matching = () => {
     const words = filter.words.toLowerCase().split(/\s+/).filter(Boolean);
-    const by = { email: (c) => c.email, name: (c) => (c.name || "\uffff") + c.email, org: (c) => orgOf(c) + " " + c.email }[filter.sort || "name"];
-    return d.contacts.filter((c) => (!filter.list || inList(c, filter.list)) && (!filter.type || (c.type || "No type") === filter.type) && (!filter.health || c.health === filter.health) && (!filter.org || orgOf(c) === filter.org) &&
+    const by = { heard: (c) => String(9e15 - (Date.parse(c.heard) || 0)).padStart(20, "0"), talks: (c) => String(1e9 - (c.talks || 0)).padStart(12, "0") + c.email, email: (c) => c.email, name: (c) => (c.name || "\uffff") + c.email, org: (c) => orgOf(c) + " " + c.email }[filter.sort || "name"];
+    return d.contacts.filter((c) => (!filter.list || inList(c, filter.list)) && (!filter.type || (c.type || "No type") === filter.type) && (!filter.health || c.health === filter.health) && (!filter.waiting || c.waiting) && (!filter.org || orgOf(c) === filter.org) &&
       words.every((w) => (c.email + " " + c.name + " " + c.type).toLowerCase().includes(w))).sort((x, y) => by(x).localeCompare(by(y)));
   };
   const narrow = (changes) => { Object.assign(filter, changes, { page: 0 }); show(); };
@@ -461,6 +465,7 @@ function contacts(d, s) {
     side.replaceChildren(
       el("h3", {}, "Lists"), item("Everyone", d.contacts.length, !filter.list, () => narrow({ list: "" })),
       ...[...lists].map(([l, m]) => item(l, m.length, filter.list === l, () => narrow({ list: l }))),
+      d.contacts.some((c) => c.waiting) ? item("Waiting on you", d.contacts.filter((c) => c.waiting).length, !!filter.waiting, () => narrow({ waiting: !filter.waiting })) : "",
       el("h3", {}, "Health"), ...["Confirmed", "Quiet", "Unconfirmed", "Shaky", "Bouncy"].filter((h) => healths.get(h)).map((h) => item(h, healths.get(h), filter.health === h, () => narrow({ health: filter.health === h ? "" : h }))),
       el("h3", {}, "Type"), ...[...types].sort((x, y) => y[1] - x[1]).map(([t, n]) => item(t, n, filter.type === t, () => narrow({ type: filter.type === t ? "" : t }))));
   };
@@ -491,7 +496,9 @@ function contacts(d, s) {
       el("td", {}, el("div", { class: "who" }, el("span", { class: "avatar", style: "background:hsl(" + hue + " 55% 91%);color:hsl(" + hue + " 45% 32%)" }, who[0].toUpperCase()),
         el("button", { type: "button", class: "plain name", title: "All mail with " + who, onclick: () => go("person", { id: c.email }) }, el("b", {}, who), el("small", {}, c.email)))),
       el("td", {}, el("button", { type: "button", class: "plain", title: "Show everyone at " + orgOf(c), onclick: () => narrow({ org: orgOf(c) }) }, orgOf(c))),
-      el("td", {}, el("div", { class: "tags" }, c.blocked ? el("span", { class: "tag stop" }, "Do not email") : "", c.health && c.health !== "Unconfirmed" ? el("span", { class: "tag " + (c.health === "Bouncy" ? "stop" : c.health === "Shaky" ? "warn" : c.health === "Confirmed" ? "good" : ""), title: c.why }, c.health) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
+      el("td", { class: "num" }, shortDay(c.heard) || "-"),
+      el("td", { class: "num", title: "Conversations you both wrote in" }, c.talks ? String(c.talks) : "-"),
+      el("td", {}, el("div", { class: "tags" }, c.waiting ? el("span", { class: "tag warn" }, "Waiting on you") : "", c.blocked ? el("span", { class: "tag stop" }, "Do not email") : "", c.health && c.health !== "Unconfirmed" ? el("span", { class: "tag " + (c.health === "Bouncy" ? "stop" : c.health === "Shaky" ? "warn" : c.health === "Confirmed" ? "good" : ""), title: c.why }, c.health) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
         ...(c.lists || "").split("\n").filter((l) => l && l !== "All" && l !== filter.list).map((l) => el("span", { class: "tag" }, l)))));
   };
   const show = () => {
@@ -504,14 +511,14 @@ function contacts(d, s) {
     const turn = (n, name, label) => { const b = button(name, label, () => { filter.page = n; show(); }); b.disabled = n < 0 || n >= pages; return b; };
     results.replaceChildren(here.length ? el("table", {},
       el("tr", {}, el("th", { class: "box" }, tick(here.every((c) => picked.has(c.email)), (on) => { here.forEach((c) => (on ? picked.add(c.email) : picked.delete(c.email))); show(); }, "Select this page")),
-        el("th", {}, "Person"), el("th", {}, "Organisation"), el("th", {}, "Tags")),
+        el("th", {}, "Person"), el("th", {}, "Organisation"), el("th", {}, "Last heard"), el("th", {}, "Talks"), el("th", {}, "Tags")),
       ...here.map(person)) : el("p", { class: "mute empty" }, d.contacts.length ? "Nobody matches." : "No contacts yet. Use Add people."),
       pages > 1 ? el("div", { class: "row pager" }, turn(filter.page - 1, "caret-left", "Previous"), el("span", { class: "mute" }, "Page " + (filter.page + 1) + " of " + pages), turn(filter.page + 1, "caret-right", "Next")) : "");
   };
   const search = el("input", { type: "search", placeholder: "Search name, address or organisation", "aria-label": "Search" });
   search.value = filter.words;
   search.addEventListener("input", () => { filter.words = search.value; filter.page = 0; show(); });
-  const sort = el("select", { "aria-label": "Sort" }, ...[["name", "By name"], ["email", "By address"], ["org", "By organisation"]].map(([v, t]) => el("option", { value: v }, t)));
+  const sort = el("select", { "aria-label": "Sort" }, ...[["name", "By name"], ["heard", "Last heard from"], ["talks", "Most conversations"], ["email", "By address"], ["org", "By organisation"]].map(([v, t]) => el("option", { value: v }, t)));
   sort.value = filter.sort || "name";
   sort.addEventListener("change", () => narrow({ sort: sort.value }));
   const box = el("textarea", { rows: "3", placeholder: "Paste addresses, or cells copied from a spreadsheet" });
