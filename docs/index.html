@@ -3,23 +3,60 @@
 <title>hmail</title>
 <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css">
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--ink:#17191c;--mute:#6b7280;--line:#e5e7eb;--accent:#1f5eff}
-*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-main{max-width:920px;margin:0 auto;padding:24px}
-header{display:flex;align-items:center;gap:12px;margin-bottom:20px}header h1{font-size:20px;margin:0;flex:1;display:flex;gap:8px;align-items:center}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.stats .card{margin:0 0 16px}
-.stats b{display:block;font-size:28px}.mute,.stats span{color:var(--mute);font-size:13px}
-i.ph{font-size:1.2em;vertical-align:-3px}
-button,a.btn{font:inherit;display:inline-flex;gap:6px;align-items:center;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-select{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;margin-bottom:12px}
-input,textarea{font:inherit;width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;margin:4px 0 12px}
-table{width:100%;border-collapse:collapse}th{text-align:left;font-size:12px;color:var(--mute)}td,th{padding:8px 6px;border-bottom:1px solid var(--line)}
-progress{width:100%;height:10px;accent-color:var(--accent)}
+:root{--bg:#f7f7f5;--card:#fff;--ink:#1a1a1e;--mute:#6f7076;--line:#e8e7e3;--accent:#3a53d9;--accent-ink:#2c40b0;--tint:#eef1fd;--warn:#fff7e8;--warn-line:#f0d9a8;--radius:14px;--shadow:0 1px 2px rgba(20,20,30,.04),0 8px 24px -12px rgba(20,20,30,.10)}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+main{max-width:960px;margin:0 auto;padding:32px 24px 64px}
+header{display:flex;align-items:center;gap:12px;margin-bottom:28px;flex-wrap:wrap}
+header h1{font-size:22px;font-weight:650;letter-spacing:-.02em;margin:0;flex:1;display:flex;gap:10px;align-items:center}
+header h1 i{color:var(--accent)}
+h2{font-size:15px;font-weight:620;letter-spacing:-.01em;margin:0 0 14px;display:flex;gap:8px;align-items:center}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px;margin-bottom:18px;box-shadow:var(--shadow);overflow-x:auto}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.stats .card{margin:0 0 18px;padding:20px 22px}
+.stats b{display:block;font-size:30px;font-weight:620;letter-spacing:-.03em;margin-top:6px;font-variant-numeric:tabular-nums}
+.mute,.stats span{color:var(--mute);font-size:13px}
+i.ph{font-size:1.15em;vertical-align:-2px}
+button,a.btn{font:inherit;font-size:14px;font-weight:540;display:inline-flex;gap:7px;align-items:center;justify-content:center;padding:9px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;text-decoration:none;transition:background .12s,border-color .12s,box-shadow .12s}
+button:hover,a.btn:hover{background:#f4f4f1;border-color:#dcdbd5}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 6px 16px -8px var(--accent)}
+button.primary:hover{background:var(--accent-ink);border-color:var(--accent-ink)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input,textarea,select{font:inherit;width:100%;padding:10px 13px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);margin:5px 0 14px;transition:border-color .12s,box-shadow .12s}
+select{width:auto;max-width:100%}
+input:focus,textarea:focus,select:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--tint)}
+input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent);box-shadow:none}
+label{font-size:13px;font-weight:540;color:var(--mute);display:block}
+label input,label textarea{color:var(--ink);font-size:15px;font-weight:400}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
+td,th{padding:11px 8px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+progress{width:100%;height:8px;accent-color:var(--accent)}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.spacer{flex:1}
-.alert{background:#fff4e5;border-color:#f3c27a}.login{max-width:380px;margin:12vh auto}h2{font-size:15px;margin:0 0 10px}
+.alert{background:var(--warn);border-color:var(--warn-line)}
+.login{max-width:400px;margin:10vh auto}
 pre{white-space:pre-wrap;word-break:break-all}
+.step{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tint);color:var(--accent);font-size:12px;font-weight:700}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.chip{border-radius:99px;padding:7px 14px}
+.chip[aria-pressed=true]{background:var(--tint);border-color:var(--accent);color:var(--accent-ink)}
+.tools{display:flex;gap:2px;flex-wrap:wrap;align-items:center;padding:6px;border:1px solid var(--line);border-radius:10px;background:#fbfbfa;margin-bottom:12px;position:sticky;top:8px;z-index:1}
+.tools button,.acts button{border:0;background:none;padding:7px 9px;box-shadow:none}
+.tools select{margin:0;padding:5px 8px;font-size:13px;border:0;background:none}
+.block{display:flex;gap:8px;align-items:flex-start;border:1px solid transparent;border-radius:10px;padding:4px}
+.block:hover,.block:focus-within{border-color:var(--line)}
+.block>.what{flex:1;min-width:0}
+.acts{display:flex;opacity:0;transition:opacity .12s}.block:hover .acts,.block:focus-within .acts{opacity:1}
+@media(hover:none){.acts{opacity:1}}
+.paper{font:14px/1.5 Arial,Helvetica,sans-serif;color:#222;padding:10px;min-height:44px;outline:0}
+.paper[data-empty]:before{content:attr(data-empty);color:#9a9aa0;float:left;width:0;white-space:nowrap}
+.paper:not(:empty):before{content:none}
+.paper a{color:#15c}.paper ul,.paper ol{margin:6px 0;padding-left:24px}
+.what input{margin:4px 0}.what textarea{font:13px/1.5 ui-monospace,monospace;margin:4px 0}
+iframe.preview{display:block;width:100%;height:420px;border:1px solid var(--line);border-radius:10px;background:#fff;margin:0 auto}
+iframe.preview.phone{width:375px;max-width:100%;height:600px}
+.mail-head{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
+@media(max-width:640px){main{padding:18px 14px 48px}.stats{grid-template-columns:1fr;gap:0}.card{padding:18px}}
 </style></head><body><main id="app"></main>
 <script>
 const app = document.getElementById("app");
@@ -174,7 +211,7 @@ function claimStep(made) {
 }
 
 let view = "home", timer;
-const draft = { subject: "", body: "", to: "" };
+const draft = { subject: "", preview: "", body: "", to: "", blocks: null, lists: new Set() };
 const picked = new Set(), filter = { words: "", list: "" };
 let note = "", checked = false;
 
@@ -299,63 +336,130 @@ function contacts(d) {
   show();
 }
 
-// The open-source GrapesJS newsletter editor, pinned to exact files.
-const EDITOR = [
-  ["https://unpkg.com/grapesjs@0.22.12/dist/css/grapes.min.css", "VbFAygpbyrPUPa4C5XDgQX3CitfqHh6E5d55hhHN0lFGE90ROZejCvzuoXeZwlU7"],
-  ["https://unpkg.com/grapesjs@0.22.12/dist/grapes.min.js", "x8rJivSVePcBFmGbtjnh2XDLavJS9Hmh5XrwkHqKAF9x6fJOmChM7tUCuWWkj/LC"],
-  ["https://unpkg.com/grapesjs-preset-newsletter@1.0.2/dist/index.js", "g6PRPz/Tx4TepexHMqRJ2fmXdDh3pdPgAjQOUwYZh7R1eAxdY2yG2XKwRykvQZB7"],
-];
-let editorFiles;
-const loadEditor = () => (editorFiles ||= EDITOR.reduce((before, [url, hash]) => before.then(() => new Promise((ok, fail) => {
-  const css = url.endsWith(".css");
-  const n = el(css ? "link" : "script", { integrity: "sha384-" + hash, crossorigin: "anonymous", ...(css ? { rel: "stylesheet", href: url } : { src: url }) });
-  n.onload = ok; n.onerror = () => { editorFiles = null; fail(new Error("editor")); };
-  document.head.append(n);
-})), Promise.resolve()));
-const STARTER = '<table width="100%" style="max-width:600px;margin:0 auto;font-family:Arial,sans-serif"><tr><td style="padding:24px"><h1 style="font-size:22px">Your headline</h1><p style="font-size:15px;line-height:1.6">Write your message here. Double-click to edit.</p><a href="https://example.org" style="display:inline-block;padding:10px 18px;background:#1f5eff;color:#ffffff;text-decoration:none;border-radius:6px">Learn more</a></td></tr></table>';
+// The message is a stack of blocks, written out as the plain, left-aligned mail Gmail itself would send.
+const esc = (s) => String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const web = (u) => { const t = String(u || "").trim(); return !t ? "" : /^https?:\/\//i.test(t) ? t : "https://" + t; };
+const blockHtml = (b) => ({
+  text: () => (b.value ? "<div>" + b.value + "</div>" : ""),
+  image: () => (b.value ? '<div style="margin:12px 0"><img src="' + esc(web(b.value)) + '" alt="' + esc(b.label) + '" style="max-width:100%;height:auto"></div>' : ""),
+  button: () => (b.value && b.label ? '<div style="margin:16px 0"><a href="' + esc(web(b.value)) + '" style="display:inline-block;padding:10px 20px;border-radius:6px;background:#1a73e8;color:#ffffff;text-decoration:none;font-weight:bold">' + esc(b.label) + "</a></div>" : ""),
+  divider: () => '<hr style="border:0;border-top:1px solid #dadce0;margin:16px 0">',
+  html: () => b.value || "",
+})[b.type]();
+const messageHtml = () => {
+  const inner = draft.blocks.map(blockHtml).join("");
+  if (!inner) return "";
+  const hidden = draft.preview ? '<div style="display:none;max-height:0;overflow:hidden">' + esc(draft.preview) + "</div>" : "";
+  return '<!--html-->' + hidden + '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#222222">' + inner + "</div>";
+};
+
+function builder(changed) {
+  const stack = el("div", {});
+  const command = (name, value) => { document.execCommand(name, false, value); stack.dispatchEvent(new Event("input")); };
+  const tool = (name, title, run) => {
+    const b = el("button", { type: "button", title, "aria-label": title }, icon(name));
+    b.addEventListener("mousedown", (e) => e.preventDefault()); // keeps the selected words selected
+    b.addEventListener("click", run);
+    return b;
+  };
+  const size = el("select", { "aria-label": "Text size" }, ...[["3", "Normal"], ["2", "Small"], ["5", "Large"], ["6", "Huge"]].map(([v, t]) => el("option", { value: v }, t)));
+  size.addEventListener("change", () => command("fontSize", size.value));
+  const tools = el("div", { class: "tools", role: "toolbar" }, size,
+    tool("text-b", "Bold", () => command("bold")), tool("text-italic", "Italic", () => command("italic")), tool("text-underline", "Underline", () => command("underline")),
+    tool("list-bullets", "Bulleted list", () => command("insertUnorderedList")), tool("list-numbers", "Numbered list", () => command("insertOrderedList")),
+    tool("text-align-left", "Align left", () => command("justifyLeft")), tool("text-align-center", "Center", () => command("justifyCenter")),
+    tool("link", "Link", () => { const u = web(prompt("Web address for the selected words")); if (u) command("createLink", u); }),
+    tool("eraser", "Clear formatting", () => command("removeFormat")));
+  const field = (b, key, placeholder, tag = "input") => {
+    const n = el(tag, { placeholder, "aria-label": placeholder, ...(tag === "textarea" && { rows: "6" }) });
+    n.value = b[key] || "";
+    n.addEventListener("input", () => { b[key] = n.value; changed(); });
+    return n;
+  };
+  const inside = (b) => {
+    if (b.type === "text") {
+      const n = el("div", { class: "paper", contenteditable: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Message text", "data-empty": "Write your message..." });
+      n.innerHTML = b.value || ""; // only ever what this person typed here
+      n.addEventListener("input", () => { b.value = n.textContent.trim() || n.querySelector("li,img") ? n.innerHTML : ""; if (!b.value) n.replaceChildren(); changed(); });
+      n.addEventListener("paste", (e) => { e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain")); });
+      return n;
+    }
+    if (b.type === "image") return el("div", {}, field(b, "value", "Web address of the picture"), field(b, "label", "What the picture shows"));
+    if (b.type === "button") return el("div", { class: "row" }, field(b, "label", "Button words"), field(b, "value", "Web address it opens"));
+    if (b.type === "html") return field(b, "value", "Paste your HTML", "textarea");
+    return el("hr", { style: "border:0;border-top:1px solid var(--line);margin:14px 0" });
+  };
+  const draw = () => {
+    const move = (i, by) => { const [b] = draft.blocks.splice(i, 1); draft.blocks.splice(i + by, 0, b); draw(); changed(); };
+    stack.replaceChildren(...draft.blocks.map((b, i) => el("div", { class: "block" }, el("div", { class: "what" }, inside(b)),
+      el("div", { class: "acts" },
+        i > 0 ? tool("arrow-up", "Move up", () => move(i, -1)) : null,
+        i < draft.blocks.length - 1 ? tool("arrow-down", "Move down", () => move(i, 1)) : null,
+        draft.blocks.length > 1 ? tool("trash", "Remove", () => { draft.blocks.splice(i, 1); draw(); changed(); }) : null))));
+  };
+  const add = (type, name, label) => button(name, label, () => { draft.blocks.push({ type, value: "" }); draw(); changed(); }, "chip");
+  draw();
+  return el("div", {}, tools, stack, el("div", { class: "chips", style: "margin:14px 0 0" },
+    add("text", "text-t", "Text"), add("image", "image", "Picture"), add("button", "cursor-click", "Button"), add("divider", "minus", "Divider"), add("html", "code", "HTML")));
+}
 
 function compose(s) {
-  const field = (tag, key, attrs) => { const n = el(tag, attrs); n.value = draft[key] || ""; n.addEventListener("input", () => (draft[key] = n.value)); return n; };
   draft.address = draft.address || s.address || "";
+  draft.blocks = draft.blocks || [{ type: "text", value: "" }];
+  const field = (tag, key, attrs) => { const n = el(tag, attrs); n.value = draft[key] || ""; n.addEventListener("input", () => { draft[key] = n.value; refresh(); }); return n; };
   const out = el("p", { role: "alert" }, "");
-  let editor = null, to;
-  const box = el("div", {}, el("p", { class: "mute" }, "Loading the editor..."));
-  const run = async () => {
-    if (editor) draft.body = "<!--html-->" + editor.runCommand("gjs-get-inlined-html");
-    const r = await api("send", draft);
-    if (!r.ok) return (out.textContent = r.error);
-    Object.assign(draft, { subject: "", body: "", to: "", project: null }); view = "home"; load();
+  // Who it goes to: any number of lists, plus anyone typed in. Each person gets one copy.
+  let lists = new Map();
+  const chips = el("div", { class: "chips" }), total = el("p", { class: "mute" });
+  const everyone = () => {
+    const found = (draft.to.toLowerCase().match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g)) || [];
+    for (const name of draft.lists) for (const c of lists.get(name) || []) found.push(c.email.toLowerCase());
+    const blocked = new Set(s.blocked);
+    return [...new Set(found)].filter((e) => !blocked.has(e));
   };
-  loadEditor().then(() => {
-    const node = el("div", {});
-    box.replaceChildren(node);
-    editor = grapesjs.init({ container: node, height: "560px", storageManager: false, plugins: [window["grapesjs-preset-newsletter"]], assetManager: { upload: false, embedAsBase64: false } });
-    draft.project ? editor.loadProjectData(draft.project) : editor.setComponents(STARTER);
-    editor.on("update", () => (draft.project = editor.getProjectData()));
-  }).catch(() => box.replaceChildren(el("p", { class: "mute" }, "The editor could not load. Type plain text instead."), field("textarea", "body", { rows: "10" })));
-  // Choosing a list puts its people in the "Send to" box, where they can still be edited.
-  const picker = el("div", {});
-  api("contacts").then((d) => {
-    const lists = listsOf(d.contacts || []);
-    if (!lists.size) return;
-    const choose = el("select", {}, el("option", { value: "" }, "Add a list..."), ...[...lists].map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
-    choose.addEventListener("change", () => {
-      if (!choose.value) return;
-      to.value = draft.to = [draft.to.trim(), ...lists.get(choose.value).map((c) => c.email)].filter(Boolean).join("\n");
-      choose.value = "";
-    });
-    picker.append(choose);
-  });
+  const drawChips = () => chips.replaceChildren(...[...lists].map(([name, members]) => {
+    const chip = button(draft.lists.has(name) ? "check" : "plus", name + " (" + members.length + ")", () => { draft.lists.has(name) ? draft.lists.delete(name) : draft.lists.add(name); drawChips(); refresh(); }, "chip");
+    chip.setAttribute("aria-pressed", String(draft.lists.has(name)));
+    return chip;
+  }));
+  const from = el("strong", {}, s.sender), shownSubject = el("div", { style: "font-size:18px;font-weight:600" }), shownPreview = el("div", { class: "mute" });
+  const frame = el("iframe", { class: "preview", sandbox: "", title: "Preview" }); // sandboxed: pasted HTML cannot run here
+  let later_;
+  function refresh() {
+    total.textContent = everyone().length + " people will get this";
+    shownSubject.textContent = draft.subject || "No subject yet";
+    shownPreview.textContent = draft.preview;
+    clearTimeout(later_);
+    later_ = setTimeout(() => {
+      const foot = '<p style="font:12px Arial;color:#777">' + esc(draft.address || "Your mailing address") + "<br><u>Unsubscribe</u></p>";
+      frame.srcdoc = '<body style="margin:16px">' + (messageHtml() || '<p style="font:14px Arial;color:#999">Your message shows here.</p>') + foot;
+    }, 200);
+  }
+  const device = (name, label, cls) => button(name, label, () => { frame.className = "preview " + cls; }, "chip");
+  const send = async () => {
+    const html = messageHtml(), to = everyone();
+    if (!draft.subject.trim() || !html) return (out.textContent = "Write a subject and a message.");
+    if (!to.length) return (out.textContent = "Choose a list or type an address.");
+    out.textContent = "Sending you the draft...";
+    const r = await api("send", { subject: draft.subject, body: html, address: draft.address, to: to.join("\n") });
+    if (!r.ok) return (out.textContent = r.error);
+    Object.assign(draft, { subject: "", preview: "", to: "", blocks: null, lists: new Set() }); view = "home"; load();
+  };
+  const section = (n, title, ...kids) => el("section", { class: "card" }, el("h2", {}, el("span", { class: "step" }, String(n)), title), ...kids);
   app.replaceChildren(
     el("header", {}, el("h1", {}, icon("pencil-simple"), "New campaign"), button("arrow-left", "Back", () => { view = "home"; load(); })),
-    el("div", { class: "card" },
-      picker,
-      el("label", {}, "Subject", field("input", "subject", {})),
-      el("div", { style: "margin-bottom:12px" }, box),
-      el("label", {}, "Send to (paste addresses)", (to = field("textarea", "to", { rows: "5" }))),
-      el("label", {}, "Your mailing address (shown at the bottom)", field("input", "address", {})),
-      el("p", { class: "mute" }, "You get a draft first. Nothing is sent to the list until you confirm it."),
-      el("div", { class: "row" }, button("paper-plane-tilt", "Email me the draft", run, "primary")), out));
+    section(1, "To", chips, el("label", {}, "Anyone else", field("textarea", "to", { rows: "2", placeholder: "Paste addresses (optional)" })), total),
+    section(2, "Subject", el("p", { class: "mute" }, "From ", from),
+      el("label", {}, "Subject line", field("input", "subject", {})),
+      el("label", {}, "Preview text (the grey words after the subject in an inbox)", field("input", "preview", {}))),
+    section(3, "Message", builder(refresh)),
+    section(4, "Review", el("div", { class: "row", style: "margin-bottom:14px" }, device("desktop", "Computer", ""), device("device-mobile", "Phone", "phone")),
+      el("div", { class: "mail-head" }, shownSubject, shownPreview), frame,
+      el("label", { style: "margin-top:18px" }, "Your mailing address (shown at the bottom)", field("input", "address", {})),
+      el("p", { class: "mute" }, "You get a draft first. Nothing goes to anyone else until you confirm it."),
+      el("div", { class: "row" }, button("paper-plane-tilt", "Email me the draft", send, "primary")), out));
+  api("contacts").then((d) => { lists = listsOf(d.contacts || []); drawChips(); refresh(); });
+  refresh();
 }
 
 async function load() {
