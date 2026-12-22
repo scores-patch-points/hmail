@@ -93,7 +93,8 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
 .name{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:0;color:inherit}.name:hover b{text-decoration:underline}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
-.thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg small{grid-column:2/4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
+.thread .msg small{grid-column:2/4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .thread .body{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem 0 .8rem 5.2em;max-height:30rem;overflow:auto}
 </style></head><body><main id="app"></main>
 <script>

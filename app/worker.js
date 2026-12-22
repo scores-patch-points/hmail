@@ -22,10 +22,12 @@ export class Clock {
     this.env = env;
   }
   async fetch(req) {
+    if (readsMail(req)) { // a second instance does this, so it never holds up the sending and starts no timer
+      await prepared(this.env);
+      return handle(req, withSocket(this.env), () => {});
+    }
     if ((await this.state.storage.getAlarm()) === null) await this.state.storage.setAlarm(Date.now() + 600000);
-    if (!readsMail(req)) return new Response("ok");
-    await prepared(this.env); // reading mail takes more time than an ordinary request is given
-    return handle(req, withSocket(this.env), () => {});
+    return new Response("ok");
   }
   async alarm() {
     await this.state.storage.setAlarm(Date.now() + 600000); // set first, so a failure never stops the clock
@@ -37,7 +39,7 @@ export class Clock {
 export default {
   async fetch(req, env, ctx) {
     await prepared(env);
-    if (readsMail(req)) return env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch(req);
+    if (readsMail(req)) return env.CLOCK.get(env.CLOCK.idFromName("mail")).fetch(req);
     if (/^\/(api|approve)\//.test(new URL(req.url).pathname)) ctx.waitUntil(env.CLOCK.get(env.CLOCK.idFromName("clock")).fetch("https://clock/"));
     return handle(req, withSocket(env), (p) => ctx.waitUntil(p));
   },
