@@ -332,10 +332,9 @@ async function syncGoogle(env) {
     const keys = JSON.stringify(fresh.map((p) => p.key));
     const mine = "key IN (SELECT value FROM json_each(?))";
     await env.DB.batch([
-      q(env, `UPDATE contacts SET type = 'Client' WHERE type = '' AND email LIKE '%.gov' AND ${mine}`, keys),
+      q(env, `UPDATE contacts SET type = 'Client' WHERE type = '' AND (email LIKE '%.gov' OR email LIKE '%.us') AND ${mine}`, keys), // government addresses are clients
       q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'All', key FROM contacts WHERE ${mine}`, keys),
       q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Clients', key FROM contacts WHERE type = 'Client' AND ${mine}`, keys),
-      q(env, `INSERT OR IGNORE INTO members (list, key) SELECT 'Agencies', key FROM contacts WHERE (email LIKE '%.gov' OR email LIKE '%.us' OR email LIKE '%.state.%') AND ${mine}`, keys),
     ]);
   }
   if (next) await set(env, "contacts_token", next);

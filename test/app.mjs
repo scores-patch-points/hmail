@@ -108,7 +108,7 @@ env.fetch = async (u, o) => {
 r = await post("/api/google", {}); assert.deepEqual([r.found, r.added], [2, 2]);
 book = await post("/api/contacts");
 const g = book.contacts.find((c) => c.email === "g@agency.gov");
-assert.deepEqual([g.type, g.lists.split("\n").sort()], ["Client", ["Agencies", "All", "Clients"]]);
+assert.deepEqual([g.type, g.lists.split("\n").sort()], ["Client", ["All", "Clients"]]);
 assert.equal(book.contacts.find((c) => c.email === "pat@home.net").lists, "All");
 r = await post("/api/google", {}); assert.equal(r.found, 0); assert.equal(asked.length, 3);
 env.fetch = async () => new Response("no", { status: 401 });
