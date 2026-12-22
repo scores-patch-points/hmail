@@ -55,6 +55,7 @@ pre{white-space:pre-wrap;word-break:break-all}
 .what input{margin:4px 0}.what textarea{font:13px/1.5 ui-monospace,monospace;margin:4px 0}
 iframe.preview{display:block;width:100%;height:420px;border:1px solid var(--line);border-radius:10px;background:#fff;margin:0 auto}
 iframe.preview.phone{width:375px;max-width:100%;height:600px}
+.quiet{color:var(--mute);font-size:13px;padding:4px 6px}.quiet summary{cursor:pointer;margin-bottom:10px}
 .mail-head{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:14px}
 @media(max-width:640px){main{padding:18px 14px 48px}.stats{grid-template-columns:1fr;gap:0}.card{padding:18px}}
 </style></head><body><main id="app"></main>
@@ -247,7 +248,6 @@ function home(s) {
   const sent = s.campaigns.reduce((n, c) => n + c.sent, 0);
   const active = s.campaigns.find((c) => c.status === "sending");
   const stat = (name, label, value) => el("div", { class: "card" }, el("span", {}, icon(name), " " + label), el("b", {}, value));
-  const block = el("textarea", { rows: "2", placeholder: "Addresses to never email" });
   const code = el("input", { inputmode: "numeric", autocomplete: "off", placeholder: "Code from the draft", style: "max-width:200px;margin:0" });
   const wrong = el("p", { role: "alert" });
   const review = s.review ? el("div", { class: "card alert" }, el("h2", {}, icon("envelope-open"), " Waiting for your review"),
@@ -275,11 +275,7 @@ function home(s) {
       s.campaigns.length ? el("table", {},
         el("tr", {}, ...["Name", "Date", "Sent", "Opened", "Clicked", "Status"].map((h) => el("th", {}, h))),
         ...s.campaigns.map((c) => el("tr", {}, ...[c.subject, day(c.created), c.sent + " / " + c.total, c.opened + " (" + pct(c.opened, c.sent) + ")", c.clicked + " (" + pct(c.clicked, c.sent) + ")", c.status].map((v) => el("td", {}, String(v))))))
-        : el("p", { class: "mute" }, "No campaigns yet.")),
-    el("div", { class: "card" }, el("h2", {}, icon("prohibit"), " Do not email (" + s.blocked.length + ")"),
-      el("div", { class: "mute" }, s.blocked.join(", ")), block,
-      el("div", { class: "row" }, button("plus", "Add", async () => { await api("block", { emails: block.value }); load(); }), el("span", { class: "spacer" }),
-        s.sheet ? el("a", { class: "btn", href: s.sheet, target: "_blank", rel: "noreferrer" }, icon("table"), "Open sheet") : null)));
+        : el("p", { class: "mute" }, "No campaigns yet.")));
 }
 
 const listsOf = (contacts) => {
@@ -288,7 +284,8 @@ const listsOf = (contacts) => {
   return all;
 };
 
-function contacts(d) {
+function contacts(d, s) {
+  const block = el("textarea", { rows: "2", placeholder: "Addresses to never email" });
   const lists = listsOf(d.contacts);
   if (filter.list && !lists.has(filter.list)) filter.list = "";
   const say = (t) => { note = t; load(); };
@@ -332,7 +329,11 @@ function contacts(d) {
       button("plus", "Add people", async () => added(await api("import", { text: box.value })))),
     el("div", { class: "card" }, el("div", { class: "row" }, which, el("span", { class: "spacer" }), count), search,
       el("div", { class: "row" }, el("div", { style: "flex:1" }, name), button("plus", "Add to list", () => change(false)), button("minus", "Remove", () => change(true))),
-      el("datalist", { id: "names" }, ...[...lists.keys()].map((l) => el("option", { value: l }))), results));
+      el("datalist", { id: "names" }, ...[...lists.keys()].map((l) => el("option", { value: l }))), results),
+    el("details", { class: "quiet" }, el("summary", {}, icon("prohibit"), " Do not email (" + s.blocked.length + ")"),
+      el("p", { class: "mute" }, s.blocked.join(", ") || "Nobody yet. People who unsubscribe show up here."), block,
+      el("div", { class: "row" }, button("plus", "Add", async () => { await api("block", { emails: block.value }); load(); }), el("span", { class: "spacer" }),
+        s.sheet ? el("a", { class: "btn", href: s.sheet, target: "_blank", rel: "noreferrer" }, icon("table"), "Open sheet") : null)));
   show();
 }
 
@@ -518,7 +519,7 @@ async function load() {
   if (!checked) { checked = true; api("google", {}).then(() => view === "contacts" && load()).catch(() => {}); }
   if (view === "new") return compose(s);
   if (view === "brand") return branding(s);
-  if (view === "contacts") return contacts(await api("contacts"));
+  if (view === "contacts") return contacts(await api("contacts"), s);
   home(s);
   timer = setTimeout(() => { if (!document.activeElement.matches("textarea, input")) load(); }, 15000);
 }

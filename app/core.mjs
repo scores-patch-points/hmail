@@ -264,11 +264,11 @@ async function readGoogle(env) {
   if (!sealed) throw new Error("Sign in again to check Google Contacts.");
   const book = `https://www.googleapis.com/carddav/v1/principals/${encodeURIComponent(env.SENDER)}/lists/default/`;
   const authorization = "Basic " + b64(new TextEncoder().encode(env.SENDER + ":" + (await open(env, sealed))));
-  const report = async (body) => {
-    const r = await (env.fetch || fetch)(book, { method: "REPORT", headers: { authorization, "content-type": "application/xml; charset=utf-8", depth: "1" }, body });
+  const report = async (body, depth = "1") => {
+    const r = await (env.fetch || fetch)(book, { method: "REPORT", headers: { authorization, "content-type": "application/xml; charset=utf-8", depth }, body });
     return { status: r.status, text: await r.text() };
   };
-  const changes = (since) => report(`<?xml version="1.0"?><d:sync-collection xmlns:d="DAV:"><d:sync-token>${esc(since)}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`);
+  const changes = (since) => report(`<?xml version="1.0"?><d:sync-collection xmlns:d="DAV:"><d:sync-token>${esc(since)}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`, "0");
   const since = (await get(env, "contacts_token")) || "";
   let res = await changes(since);
   if (since && res.status >= 400 && res.status !== 401) res = await changes(""); // an old marker: read everything again
