@@ -1140,13 +1140,40 @@ let outboxes = null, outboxAt = 0;
 // Each day's sends are a batch. The open rate of what has gone is the estimate for the whole list.
 function batches(c) {
   const days = new Map();
-  for (const x of c.people.filter((p) => p.status === "sent").sort((a, b) => a.at.localeCompare(b.at))) { const day = new Date(x.at).toLocaleDateString(); days.set(day, [...(days.get(day) || []), x]); }
+  for (const h of c.batches || []) { const day = new Date(h.at).toLocaleDateString(), d = days.get(day) || { sent: 0, opened: 0 }; d.sent += h.sent; d.opened += h.opened; days.set(day, d); }
   if (!c.track || !days.size) return "";
-  const rate = (list) => { const n = list.filter((x) => x.opened).length; return list.length + " sent · " + n + " opened (" + Math.round((100 * n) / list.length) + "%)"; };
-  const gone = [...days.values()].flat();
-  return el("div", {}, el("p", {}, el("b", {}, "Open rate, estimated for the whole list: " + Math.round((100 * gone.filter((x) => x.opened).length) / gone.length) + "%")),
-    ...[...days].map(([day, list], i) => el("p", { class: "mute" }, "Batch " + (i + 1) + " · " + day + " · " + rate(list))),
+  const share = (n, of) => Math.round((100 * n) / of) + "%";
+  return el("div", {}, el("p", {}, el("b", {}, "Open rate, estimated for the whole list: " + share(c.opened, c.sent))),
+    el("table", {}, el("tr", {}, ...["Batch", "Day", "Sent", "Opened", "Rate"].map((t) => el("th", {}, t))), ...[...days].map(([day, d], i) => el("tr", {}, ...[i + 1, day, d.sent, d.opened, share(d.opened, d.sent)].map((v) => el("td", {}, String(v)))))),
     el("p", { class: "mute" }, "The first batches go to your warmest contacts, so expect later ones to open less. Some mail apps load pictures by themselves, and some block them."));
+}
+// Who got it, a hundred to a page, searched and filtered in your own script so a very long list stays quick.
+const listStates = new Map();
+function peopleTable(c) {
+  const key = c.account.server + c.id, st = listStates.get(key) || { from: 0, show: "all", q: "", data: null };
+  listStates.set(key, st);
+  const body = el("div"), at = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+  const draw = () => {
+    if (!st.data) return body.replaceChildren(el("p", { class: "mute" }, "Looking…"));
+    const d = st.data, last = Math.min(d.from + d.rows.length, d.total);
+    body.replaceChildren(el("table", {}, el("tr", {}, ...["Email", "Status", "Sent", "Opened"].map((t) => el("th", {}, t))),
+      ...d.rows.map((r) => el("tr", {}, el("td", {}, r.email), el("td", {}, r.status === "queued" ? "waiting" : r.status), el("td", {}, r.status === "sent" ? at(r.at) : ""), el("td", {}, at(r.opened))))),
+      el("div", { class: "row" }, el("span", { class: "mute" }, d.total ? (d.from + 1) + "–" + last + " of " + d.total : "Nobody matches."), el("span", { class: "spacer" }),
+        d.from ? button("arrow-left", "Previous", () => { st.from = Math.max(0, d.from - 100); read(); }, "plain") : "", last < d.total ? button("arrow-right", "Next", () => { st.from = d.from + 100; read(); }, "plain") : ""));
+  };
+  let asked = 0;
+  const read = async () => {
+    const mine = ++asked;
+    const r = await callAt(c.account, "recipients?id=" + encodeURIComponent(c.id) + "&from=" + st.from + "&show=" + st.show + "&q=" + encodeURIComponent(st.q)).catch(() => null);
+    if (mine !== asked || !r?.rows) return;
+    st.data = r; draw();
+  };
+  const which = el("select", { "aria-label": "Which people", style: "max-width:200px;margin:0" }, ...[["all", "Everyone"], ["opened", "Opened"], ["unopened", "Sent, not opened"], ["waiting", "Waiting"], ["problem", "Skipped or unsure"]].map(([v, t]) => el("option", { value: v }, t)));
+  which.value = st.show; which.addEventListener("change", () => { st.show = which.value; st.from = 0; read(); });
+  const words = el("input", { type: "search", placeholder: "Find an address", "aria-label": "Find an address", style: "max-width:260px;margin:0" });
+  words.value = st.q; words.addEventListener("change", () => { st.q = words.value.trim(); st.from = 0; read(); });
+  draw();
+  return { node: el("div", {}, el("div", { class: "row" }, which, words), body), read };
 }
 async function readOutboxes() {
   const all = [];
@@ -1154,15 +1181,15 @@ async function readOutboxes() {
   outboxes = all.sort((x, y) => y.at.localeCompare(x.at));
   outboxAt = Date.now();
 }
-const unfinished = () => (outboxes || []).filter((c) => c.status !== "stopped" && c.people.some((x) => x.status === "queued"));
+const unfinished = () => (outboxes || []).filter((c) => c.status !== "stopped" && c.queued > 0);
 // On Home: what is still going out, and how far it has got.
 function inProgress() {
   const box = el("div");
   const fill = () => box.replaceChildren(...(unfinished().length ? [el("div", { class: "card" }, el("h2", {}, icon("paper-plane-tilt"), "In progress"), ...unfinished().map((c) => {
-    const sent = c.people.filter((x) => x.status === "sent").length, opened = c.people.filter((x) => x.opened).length;
+    const { sent, opened } = c;
     return el("button", { type: "button", class: "plain", style: "display:block;width:100%;text-align:left", onclick: () => go("outbox") }, el("b", {}, c.subject),
-      el("progress", { max: String(c.people.length || 1), value: String(sent), style: "display:block;width:100%" }),
-      el("span", { class: "mute" }, sent + " of " + c.people.length + " sent" + (c.track && sent ? " · " + Math.round((100 * opened) / sent) + "% opened" : "") + (c.status === "draft" ? " · waiting for your PIN" : c.status === "scheduled" ? " · next from " + new Date(c.when).toLocaleString() : " · paused")));
+      el("progress", { max: String(c.total || 1), value: String(sent), style: "display:block;width:100%" }),
+      el("span", { class: "mute" }, sent + " of " + c.total + " sent" + (c.track && sent ? " · " + Math.round((100 * opened) / sent) + "% opened" : "") + (c.status === "draft" ? " · waiting for your PIN" : c.status === "scheduled" ? " · next from " + new Date(c.when).toLocaleString() : " · paused")));
   }))] : []));
   fill();
   if (Date.now() - outboxAt > 30000) readOutboxes().then(fill).catch(() => {});
@@ -1174,14 +1201,15 @@ async function sentView() {
   clearTimeout(outboxTimer);
   page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
     ...(outboxes ? [button("arrows-clockwise", "Refresh", async () => { await readOutboxes(); sentView(); }, "plain")] : []), ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
-      const n = (s) => c.people.filter((x) => x.status === s).length, queued = n("queued");
-      const box = el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.people.length || 1), value: String(n("sent")), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + n("sent") + " of " + c.people.length + " sent" + (c.track ? " · " + c.people.filter((x) => x.opened).length + " opened" + (n("sent") ? " (" + Math.round((100 * c.people.filter((x) => x.opened).length) / n("sent")) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its PIN" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
-        batches(c), el("div", { class: "preview-text" }, el("div", {}, ...linked(c.text))), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.opened ? " (opened " + new Date(x.opened).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) + ")" : x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
+      const { queued, sent, opened } = c, list = peopleTable(c);
+      const box = el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.total || 1), value: String(sent), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + sent + " of " + c.total + " sent" + (c.track ? " · " + opened + " opened" + (sent ? " (" + Math.round((100 * opened) / sent) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its PIN" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
+        batches(c), el("div", { class: "preview-text" }, el("div", {}, ...linked(c.text))), list.node,
         c.status === "scheduled" ? el("div", { class: "row" },
           button("x", "Cancel", async () => { const r = await callAt(c.account, "cancel", { id: c.id }); if (r.error) alert(r.error); await readOutboxes(); sentView(); }, "plain")) : "",
         queued && c.status === "approved" ? button("paper-plane-tilt", "Send the " + queued + " waiting", async () => { const r = await callAt(c.account, "send", { id: c.id }); if (r.error) alert(r.error); await readOutboxes(); sentView(); }) : "");
       box.open = openCampaigns.has(c.id);
-      box.addEventListener("toggle", () => { box.open ? openCampaigns.add(c.id) : openCampaigns.delete(c.id); });
+      if (box.open) list.read();
+      box.addEventListener("toggle", () => { if (!box.open) return openCampaigns.delete(c.id); openCampaigns.add(c.id); list.read(); });
       return box;
     })));
   // What is shown is brought up to date while you watch, as long as something is still going out.

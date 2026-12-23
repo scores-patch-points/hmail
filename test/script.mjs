@@ -166,7 +166,9 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.match(outgoing[0].body, /subject=unsubscribe/);
   assert.equal(ask("send", { id: made.id }).sent, 0);
   assert.equal(outgoing.length, 2);
-  assert.equal(ask("outbox").campaigns[0].people.filter((x) => x.status === "sent").length, 70);
+  assert.equal(ask("outbox").campaigns[0].sent, 70);
+  const page2 = ask("recipients?id=" + made.id + "&from=50&show=all&q=");
+  assert.deepEqual([page2.total, page2.rows.length], [70, 20]);
 }
 // A list is shared out by what each account may still send.
 {
@@ -240,9 +242,12 @@ console.log("script tests passed");
   assert(mail[0].htmlBody.includes("https://script.google.com/macros/s/AKtrack/exec"), "the public address, not the business one");
   assert.notEqual(marks[0], marks[1]);
   const mine = () => ask("outbox").campaigns.find((c) => c.id === made.id);
-  assert.equal(mine().people.filter((x) => x.opened).length, 0);
+  assert.equal(mine().opened, 0);
+  const list = (show) => ask("recipients?id=" + made.id + "&from=0&show=" + show + "&q=").rows.map((x) => x.email);
   g.doGet({ parameter: { o: marks[0] } }); g.doGet({ parameter: { o: marks[0] } }); g.doGet({ parameter: { o: "=junk" } });
-  assert.deepEqual(mine().people.map((x) => !!x.opened), [true, false, false]);
+  assert.deepEqual([mine().opened, mine().sent, mine().queued, mine().total], [1, 2, 1, 3]);
+  assert.deepEqual([list("opened"), list("unopened"), list("waiting")], [["a@t.org"], ["b@t.org"], ["c@t.org"]]);
+  assert.deepEqual([mine().batches[0].sent, mine().batches[0].opened], [2, 1]);
   assert.deepEqual([mine().status, mine().per], ["scheduled", 2]);
   g.runDue(); // still within the day: nothing more goes
   assert.equal(outgoing.length, before + 2);
