@@ -2,7 +2,7 @@
 // keeps its tables in a spreadsheet in your Drive, and answers only to someone holding your key.
 var SITE = 'https://scores-patch-points.github.io/hmail/';
 var SHEETS = {
-  Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations'],
+  Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
   Traces: ['email', 'kind', 'at'],
   Threads: ['thread', 'email', 'mine', 'theirs']
 };
@@ -48,7 +48,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -61,9 +61,10 @@ function route_(name, query, body) {
   if (name === 'contacts') return changes_(contacts_(), body.have);
   if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
   if (name === 'mail') return message_(String(query.uid || ''));
-  if (name === 'history') return sync_(BUDGET);
+  if (name === 'history') { var synced = sync_(BUDGET); reread_(); return synced; }
+  if (name === 'sheet') return sheet_(body);
   if (name === 'google') return google_();
-  if (name === 'import') return import_(String(body.text || ''));
+  if (name === 'import') return import_(String(body.text || ''), String(body.source || '').slice(0, 160));
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
   if (name === 'block') return block_(String(body.emails || ''));
   if (name === 'settings') return settings_(body);
@@ -221,7 +222,8 @@ function contacts_() {
     historyError: p.getProperty('SYNC_ERROR'), settings: JSON.parse(p.getProperty('SETTINGS') || '{}'), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
     contacts: people.map(function (c) {
       var h = found.get(c.email), m = measured[c.email.toLowerCase()] || { talks: 0, heard: '', waiting: false };
-      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting, bulk: !!traces[c.email.toLowerCase() + ' bulk'] };
+      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting, bulk: !!traces[c.email.toLowerCase() + ' bulk'],
+        sources: sources_(c).concat(measured[c.email.toLowerCase()] ? 'Mail: ' + me_() : []).join('\n') };
     })
   };
 }
@@ -277,15 +279,19 @@ function merge_(incoming) {
     if (n.name) c.name = n.name;
     if (n.type) c.type = n.type;
     if (n.blocked) c.blocked = 'yes';
+    if (n.source) { var from = {}; sources_(c).concat(n.source).forEach(function (x) { from[x] = true; }); c.sources = Object.keys(from).join(';'); }
     if (n.lists) { var all = {}; lists_(c).concat(lists_(n)).forEach(function (l) { all[l] = true; }); c.lists = Object.keys(all).join(';'); }
   });
   write_('Contacts', people);
   return { ok: true, found: incoming.length, added: added };
 }
 /** A file with an Email column (and Name, Type, Lists, Blocked), or just addresses. */
-function import_(text) {
-  var rows = Utilities.parseCsv(text.replace(/^\ufeff/, '')), head = (rows[0] || []).map(function (h) { return h.trim().toLowerCase(); });
-  if (head.indexOf('email') < 0) return merge_(addresses_(text).map(function (e) { return { email: e }; }));
+function import_(text, source) {
+  return rows_(Utilities.parseCsv(text.replace(/^\ufeff/, '')), source, text);
+}
+function rows_(rows, source, text) {
+  var head = (rows[0] || []).map(function (h) { return h.trim().toLowerCase(); });
+  if (head.indexOf('email') < 0) return merge_(addresses_(text).map(function (e) { return { email: e, source: source }; }));
   var col = function (r, n) { var i = head.indexOf(n); return i < 0 ? '' : String(r[i] || '').trim(); };
   var body = rows.slice(1).filter(function (r) { return /@/.test(col(r, 'email')); });
   // History from elsewhere (another mailbox, an earlier tool): when they last wrote, when mail to them bounced.
@@ -297,7 +303,7 @@ function import_(text) {
     });
   });
   if (any) write_('Traces', values_(traces));
-  var out = merge_(body.map(function (r) { return { email: col(r, 'email'), name: col(r, 'name'), type: col(r, 'type'), lists: col(r, 'lists'), blocked: col(r, 'blocked') }; }));
+  var out = merge_(body.map(function (r) { return { email: col(r, 'email'), name: col(r, 'name'), type: col(r, 'type'), lists: col(r, 'lists'), blocked: col(r, 'blocked'), source: col(r, 'source') || source }; }));
   if (any) { var threads = {}; read_('Threads').forEach(function (t) { threads[t.thread + ' ' + t.email] = t; }); sort_(traces, threads); }
   return out;
 }
@@ -308,7 +314,7 @@ function google_() {
     var page = People.People.Connections.list('people/me', { personFields: 'names,emailAddresses', pageSize: 1000, pageToken: token });
     (page.connections || []).forEach(function (c) {
       var name = c.names && c.names[0] ? c.names[0].displayName : '';
-      (c.emailAddresses || []).forEach(function (e) { if (/@/.test(e.value || '')) people.push({ email: e.value, name: name }); });
+      (c.emailAddresses || []).forEach(function (e) { if (/@/.test(e.value || '')) people.push({ email: e.value, name: name, source: 'Google Contacts' }); });
     });
     token = page.nextPageToken;
   } while (token);
@@ -340,9 +346,32 @@ function name_(email, name) {
   merge_([{ email: email, name: name.slice(0, 120) }]);
   return { ok: true };
 }
-/** Which sources count as clients, and which domains never do. */
+/** Which sources are switched off, and which domains are marketing to you. */
 function settings_(body) {
-  var words = function (list) { return (Array.isArray(list) ? list : []).map(String).filter(function (x) { return /^[a-z0-9.-]{1,80}$/.test(x); }).slice(0, 500); };
-  PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify({ off: words(body.off), never: words(body.never) }).slice(0, 9000));
+  var now = saved_();
+  var words = function (list, ok) { return (Array.isArray(list) ? list : []).map(String).filter(function (x) { return ok.test(x); }).slice(0, 500); };
+  save_({ off: words(body.off, /^[^\n;<>]{1,160}$/), never: words(body.never, /^[a-z0-9.-]{1,80}$/), sheets: now.sheets || [] });
   return { ok: true };
+}
+function saved_() { return JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}'); }
+function save_(settings) { PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify(settings).slice(0, 9000)); }
+function sources_(c) { return String(c.sources || '').split(';').map(function (s) { return s.trim(); }).filter(String); }
+// A Google Sheet as a source: its first tab, with an Email column or just addresses anywhere in it.
+function readSheet_(url) {
+  var book = SpreadsheetApp.openByUrl(url), rows = book.getSheets()[0].getDataRange().getDisplayValues(), source = 'Sheet: ' + book.getName().replace(/[;\n<>]/g, ' ').slice(0, 120);
+  var out = rows_(rows, source, rows.map(function (r) { return r.join(' '); }).join(' '));
+  return { source: source, out: out };
+}
+function sheet_(body) {
+  var now = saved_(), sheets = now.sheets || [], url = String(body.url || '').trim();
+  if (body.remove) { now.sheets = sheets.filter(function (x) { return x.url !== url; }); save_(now); return { ok: true }; }
+  if (!/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]+/.test(url)) return { error: 'Paste the address of a Google Sheet.' };
+  var read;
+  try { read = readSheet_(url); } catch (e) { return { error: 'This account could not open that sheet.' }; }
+  now.sheets = sheets.filter(function (x) { return x.url !== url; }).concat({ url: url, source: read.source }).slice(0, 20);
+  save_(now);
+  return read.out;
+}
+function reread_() {
+  (saved_().sheets || []).forEach(function (x) { try { readSheet_(x.url); } catch (e) { console.log('A linked sheet could not be read.'); } });
 }

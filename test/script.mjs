@@ -109,15 +109,19 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
 }
 // Everyone is a client unless they are selling to you; a source can be switched off.
 {
-  const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("const FREE = ");
-  const classify = new Function(page.slice(from, page.indexOf("// ---- end of who is who ----", from)) + "return classify;")();
+  const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("// ---- who is who ----");
+  const { classify, switchedOn } = new Function(page.slice(from, page.indexOf("// ---- end of who is who ----", from)) + "return { classify, switchedOn };")();
   const now = Date.parse("2026-12-22T00:00:00Z"), row = (email, more) => ({ email, lists: "All", talks: 0, heard: "", type: "", ...more });
   const rows = [row("a@x.gov", { talks: 2, heard: "2026-10-01" }), row("b@gmail.com"), row("deals@shop.example"), row("c@news.example", { bulk: true }), row("d@news.example", { bulk: true, talks: 1 }), row("e@amazon.com"), row("f@y.org", { type: "Service" })];
   const of = (settings) => classify(rows, settings, now).map((c) => c.type + ":" + c.lists.split("\n").join(","));
   assert.deepEqual(of({}), ["Client:Clients,Active clients", "Client:Clients", "Marketing:Marketing", "Marketing:Marketing", "Client:Clients", "Marketing:Marketing", "Service:"]);
   for (const a of ["rewards@e.delta.com", "x@jetblue.com", "jo@nimbusairlines.com"]) assert.equal(classify([row(a, { talks: 3 })], {}, now)[0].type, "Marketing", a);
-  assert.deepEqual(of({ off: ["personal"], never: ["x.gov"] }).slice(0, 2), ["Marketing:Marketing", ":"]);
-  assert.equal(ask("settings", { off: ["personal", "<x>"], never: ["a.com"] }).ok, true);
-  assert.deepEqual(ask("contacts").settings, { off: ["personal"], never: ["a.com"] });
+  assert.deepEqual(of({ never: ["x.gov"] }).slice(0, 1), ["Marketing:Marketing"]);
+  assert.deepEqual(switchedOn([{ sources: "A\nB" }, { sources: "A" }, { sources: "" }], ["A"]).map((c) => c.sources), ["A\nB", ""]);
+  assert.equal(ask("import", { text: "new@from.org", source: "Pasted" }).ok, true);
+  assert.match(ask("contacts").contacts.find((c) => c.email === "new@from.org").sources, /Pasted/);
+  assert.equal(ask("sheet", { url: "https://example.com/x" }).error.length > 0, true);
+  assert.equal(ask("settings", { off: ["Google Contacts", "<x>"], never: ["a.com"] }).ok, true);
+  assert.deepEqual(ask("contacts").settings, { off: ["Google Contacts"], never: ["a.com"], sheets: [] });
 }
 console.log("script tests passed");
