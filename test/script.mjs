@@ -308,7 +308,7 @@ console.log("unsubscribe test passed");
   const made = ask("draft", { subject: "Rich", html: '<div><b>Hi</b> <a href="https://x.test/f">form</a></div><ul><li>one</li></ul><script>x()</script><img src="https://x.test/a.png" onerror="y()">', emails: ["r@t.org"], approved: true });
   assert.equal(ask("send", { id: made.id }).sent, 1);
   const m = outgoing[before];
-  assert.match(m.htmlBody, /<b>Hi<\/b> <a href="https:\/\/x\.test\/f">form<\/a><\/div><ul><li>one<\/li><\/ul><img src="https:\/\/x\.test\/a\.png">/);
+  assert.match(m.htmlBody, /<b>Hi<\/b> <a href="https:\/\/x\.test\/f">form<\/a><\/div><ul><li>one<\/li><\/ul><img src="https:\/\/x\.test\/a\.png" style="max-width:100%;height:auto;">/);
   assert.match(m.body, /^Hi form \(https:\/\/x\.test\/f\)\n+\u2022 one/);
   assert(!/script|onerror/.test(m.htmlBody));
 }

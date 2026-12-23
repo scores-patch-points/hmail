@@ -651,12 +651,21 @@ function sigClean_(sig) {
   if (!formatted_(s)) return s.slice(0, 1000);
   return strip_(s).replace(/(&quot;|'|")?comic sans( ms)?\1/gi, 'georgia').slice(0, 8500);
 }
-// A narrow centred column, as a newsletter is laid out. The table is what Outlook understands.
+// A centred column that fills a phone and stops at 760px on a wide screen. Outlook ignores max-width, so it alone is
+// given a fixed table. Pictures shrink to fit.
 function message_html_(text, sig, mark, html) {
   var signed = !sig ? '' : '<br><br>' + (formatted_(sig) ? sig : markup_(sig));
-  return '<div dir="ltr" style="background:#f4f3f7;padding:24px 12px">' +
-    '<table role="presentation" align="center" width="760" cellpadding="0" cellspacing="0" style="width:100%;max-width:760px;margin:0 auto;background:#ffffff;border:1px solid #e6e4ea;border-radius:10px;border-collapse:separate"><tr>' +
-    '<td style="padding:32px 32px;text-align:left;color:#222222;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6">' + (html || markup_(text)) + signed + '</td></tr></table>' +
+  var body = ((html || markup_(text)) + signed).replace(/<img\b([^>]*?)(\/?)>/gi, function (all, attrs, end) {
+    // A small picture already fits a phone, and keeps the shape it was given. Only a wide one is shrunk.
+    if (Number((attrs.match(/\swidth\s*=\s*"?(\d+)/i) || [])[1]) <= 300) return all;
+    var fit = 'max-width:100%;height:auto;';
+    return '<img' + (/\sstyle\s*=\s*"/i.test(attrs) ? attrs.replace(/(\sstyle\s*=\s*")/i, '$1' + fit) : attrs + ' style="' + fit + '"') + end + '>';
+  });
+  return '<div dir="ltr" style="background:#f4f3f7;padding:16px 6px">' +
+    '<!--[if mso]><table role="presentation" align="center" width="760" cellpadding="0" cellspacing="0"><tr><td><![endif]-->' +
+    '<table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:760px;margin:0 auto;background:#ffffff;border:1px solid #e6e4ea;border-radius:10px;border-collapse:separate"><tr>' +
+    '<td style="padding:24px 20px;text-align:left;color:#222222;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;word-break:break-word">' + body + '</td></tr></table>' +
+    '<!--[if mso]></td></tr></table><![endif]-->' +
     '<div style="max-width:760px;margin:0 auto;text-align:center;font-family:Arial,Helvetica,sans-serif">' + footerHtml_(mark) + '</div></div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
 }
 function words_(c, mark) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '')) + footer_(mark); }
