@@ -279,8 +279,8 @@ function message_(id) {
 
 // ---- the inbox ----
 function inbox_(from) {
-  var me = me_(), threads = GmailApp.search('in:inbox', from, 15), all = threads.length ? GmailApp.getMessagesForThreads(threads) : [];
-  return { more: threads.length === 15, next: from + threads.length, threads: threads.map(function (t, i) {
+  var me = me_(), threads = GmailApp.search('in:inbox', from, 30), all = threads.length ? GmailApp.getMessagesForThreads(threads) : [];
+  return { more: threads.length === 30, next: from + threads.length, threads: threads.map(function (t, i) {
     var messages = all[i].filter(function (m) { return !m.isDraft(); });
     if (!messages.length) return null;
     var last = messages[messages.length - 1], mine = addresses_(last.getFrom()).indexOf(me) >= 0;
