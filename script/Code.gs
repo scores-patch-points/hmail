@@ -63,7 +63,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel', 'watch'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel', 'watch', 'requeue'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -104,6 +104,7 @@ function route_(name, query, body) {
     if (!now.pace) { stopWatching_(); return { ok: true, idle: true }; }
     keepWatching_(now.pace, true); watch_(); return { ok: true, cleared: clear_() };
   }
+  if (name === 'requeue') return requeue_(String(body.id || ''));
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
   if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
@@ -677,7 +678,7 @@ function message_html_(text, sig, mark, html) {
 function words_(c, mark) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '')) + footer_(mark); }
 // Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.
 // A row is marked before its mail goes, so a failed run cannot send it twice.
-// "hidden" sends big hidden-copy messages at once, when asked for: 450 is under Gmail's 500 outside addresses a message.
+// "hidden" goes straight to hidden-copy messages. Apps Script allows fifty addresses a message, no more.
 function send_(id, code, hidden) {
   var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
   if (!c) return { error: 'That campaign is gone.' };
@@ -699,7 +700,7 @@ function send_(id, code, hidden) {
   if (held.length) write_('Sends', rows);
   waiting = waiting.filter(function (r) { return r.status === 'queued'; });
   while (waiting.length && room > 0 && Date.now() - started < BUDGET) {
-    var tracked = c.track && !bulk, batch = waiting.splice(0, Math.min(tracked ? 10 : hidden ? 450 : 50, room)), now = new Date().toISOString(), at = 0;
+    var tracked = c.track && !bulk, batch = waiting.splice(0, Math.min(tracked ? 10 : 50, room)), now = new Date().toISOString(), at = 0;
     batch.forEach(function (r) { r.status = 'sending'; r.at = now; r.mark = ''; if (tracked) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); patch_('Sends', rows, batch);
     try {
       if (tracked) for (; at < batch.length; at++) {
@@ -743,6 +744,17 @@ function send_(id, code, hidden) {
   } else finish_(id, 'done');
   if (sent) history_();
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0, carries: by === 'timer' };
+}
+// A message naming more than fifty is refused whole, so none of those people got it and they can wait again.
+// Only such a group is touched: one person marked "unsure" may well have been sent to.
+function requeue_(id) {
+  var rows = read_('Sends'), group = {};
+  var mine = rows.filter(function (r) { return r.campaign === id && r.status === 'unsure'; });
+  mine.forEach(function (r) { group[r.at] = (group[r.at] || 0) + 1; });
+  var back = mine.filter(function (r) { return group[r.at] > 50; });
+  back.forEach(function (r) { r.status = 'queued'; r.at = ''; r.mark = ''; });
+  if (back.length) write_('Sends', rows);
+  return { ok: true, count: back.length };
 }
 // ---- scheduled sends ----
 // A timer in your own Google account wakes every five minutes while anything is waiting, so no browser has to be open.
