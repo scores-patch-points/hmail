@@ -192,4 +192,29 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.equal(records.length, before + 1);
   assert.equal(ask("state").profile.fromName, "Rides");
 }
+// The hyphae copy: sealed, opened only by its code, typed however, and paid for with work when asked.
+{
+  const page = fs.readFileSync(here("docs/index.html"), "utf8");
+  const cut = (a, b) => page.slice(page.indexOf(a), page.indexOf(b));
+  const boxes = new Map(), wire = []; let asked = false;
+  const answer = (status, body) => ({ status, ok: status < 300, json: async () => JSON.parse(body), arrayBuffer: async () => body.buffer });
+  const fake = async (url, opts = {}) => {
+    const path = new URL(url).pathname.replace("/relay", ""), box = opts.headers["x-relay-pass"];
+    const held = boxes.get(box) || new Map();
+    if (path === "/o") return answer(200, JSON.stringify([...held.keys()]));
+    const name = decodeURIComponent(path.slice(3));
+    if (opts.method !== "PUT") return answer(200, held.get(name));
+    if (!opts.headers["x-relay-work"]) return answer(428, JSON.stringify({ work: { bits: 6, hour: 1 } }));
+    asked = true; wire.push(Buffer.from(opts.body).toString("latin1")); held.set(name, new Uint8Array(opts.body)); boxes.set(box, held);
+    return answer(201, "");
+  };
+  const code = cut("const Pharos = (() => {", "// ---- who is who ----") + cut("// ---- hyphae ----", "// ---- end of hyphae ----");
+  const H = new Function("fetch", code + "return Hyphae;")(fake);
+  const mine = H.code();
+  assert.match(mine, /^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$/);
+  await H.push(mine, { rows: { "ann@agency.gov": { email: "ann@agency.gov" } }, mail: { t1: { id: "t1", subject: "secret subject" } } });
+  assert(asked && !wire.join().includes("secret subject") && !wire.join().includes("ann@agency.gov"));
+  assert.equal((await H.pull(mine.toLowerCase().replace(/-/g, " "))).mail.get("t1").subject, "secret subject");
+  assert.equal(await H.pull(H.code()), null);
+}
 console.log("script tests passed");
