@@ -39,7 +39,7 @@ const g = {
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
   ContentService: { MimeType: {}, createTextOutput: (s) => ({ s, setMimeType() { return this; } }) },
   GmailApp: {
-    search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") && !q.startsWith("in:anywhere") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
+    search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") && !/^in:(anywhere|inbox)/.test(q) ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
     getUserLabelByName: () => null, createLabel: () => ({ addToThreads() {} }), moveThreadsToArchive: (list) => cleared.push(...list.map((t) => t.getId())),
     getDrafts: () => [...kept], getDraft: (id) => kept.find((d) => d.getId() === id),
