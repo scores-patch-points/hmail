@@ -367,6 +367,6 @@ console.log("came-back test passed");
   const made = ask("draft", { subject: "Hidden", text: "Hi", emails: Array.from({ length: 500 }, (_, i) => "h" + i + "@q.org"), approved: true, track: true });
   const before = outgoing.length, out = ask("send", { id: made.id, hidden: true });
   assert.equal(out.ok, true);
-  assert.deepEqual(outgoing.slice(before).map((m) => m.bcc.split(",").length), [450, 50].map((n) => Math.min(n, out.sent)).slice(0, outgoing.length - before));
+  assert.deepEqual(outgoing.slice(before).map((m) => m.bcc.split(",").length), Array(10).fill(50));
 }
 console.log("limit fallback test passed");
