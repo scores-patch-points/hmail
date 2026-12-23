@@ -8,21 +8,33 @@ var SHEETS = {
 };
 var BUDGET = 25000; // a request from the website stays short; the next one carries on
 
-/** Run this once from the editor, then deploy as a web app. */
+/** Run this once from the editor, then deploy as a web app. It never prints a key. */
 function setup() {
   var p = PropertiesService.getScriptProperties();
   if (!p.getProperty('KEY')) p.setProperty('KEY', secret_());
   if (!p.getProperty('TIMER_KEY')) p.setProperty('TIMER_KEY', secret_());
-  var book = book_();
-  console.log('Your data: ' + book.getUrl());
-  console.log('Your key (keep it private): ' + p.getProperty('KEY'));
-  console.log('Timer key (can only start a run): ' + p.getProperty('TIMER_KEY'));
-  var url = ScriptApp.getService().getUrl();
-  if (url && /\/exec$/.test(url)) console.log('Open hmail: ' + SITE + '#connect=' + encodeURIComponent(url) + '&key=' + p.getProperty('KEY'));
+  console.log('Your data: ' + book_().getUrl());
+  console.log('Next: deploy as a web app, then open its address while signed in to this account and press Connect.');
+}
+/** Throws the old keys away. Anything connected has to connect again. */
+function newKeys() {
+  var p = PropertiesService.getScriptProperties();
+  p.setProperty('KEY', secret_());
+  p.setProperty('TIMER_KEY', secret_());
+  console.log('New keys made.');
 }
 function secret_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''); }
 
-function doGet() { return out_({ ok: true, hmail: true }); }
+// Only you, signed in to Google, get the Connect button. It carries the key to the website after the #, so it is
+// never shown, typed or copied, and no server receives it. Everyone else is told nothing.
+function doGet() {
+  var who = Session.getActiveUser().getEmail().toLowerCase(), key = PropertiesService.getScriptProperties().getProperty('KEY');
+  var id = (String(ScriptApp.getService().getUrl()).match(/\/s\/([\w-]+)\/exec$/) || [])[1];
+  if (!who || who !== me_() || !key || !id) return out_({ ok: true, hmail: true });
+  var link = SITE + '#connect=' + encodeURIComponent('https://script.google.com/macros/s/' + id + '/exec') + '&key=' + key;
+  return HtmlService.createHtmlOutput('<body style="font:16px system-ui;text-align:center;padding:4em"><h2>Connect hmail to this script</h2>' +
+    '<a href="' + link + '" target="_top" style="display:inline-block;padding:.8em 1.6em;background:#3b55d9;color:#fff;border-radius:8px;text-decoration:none">Connect</a></body>').setTitle('Connect hmail');
+}
 function doPost(e) {
   var p = PropertiesService.getScriptProperties(), ask;
   try { ask = JSON.parse(e.postData.contents); } catch (err) { return out_({ status: 400, error: 'Bad request' }); }
