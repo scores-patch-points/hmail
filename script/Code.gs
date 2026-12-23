@@ -104,7 +104,7 @@ function route_(name, query, body) {
     if (!now.pace) { stopWatching_(); return { ok: true, idle: true }; }
     keepWatching_(now.pace, true); watch_(); return { ok: true, cleared: clear_() };
   }
-  if (name === 'hand') return hand_(String(body.id || ''));
+  if (name === 'hand') return hand_(String(body.id || ''), Number(body.drafts) || 0);
   if (name === 'marksent') return marksent_(String(body.id || ''), body.emails || []);
   if (name === 'requeue') return requeue_(String(body.id || ''));
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
@@ -759,7 +759,7 @@ function requeue_(id) {
   return { ok: true, count: back.length };
 }
 // Sending by hand from Gmail: the people still waiting and the message as it would go. Then what went is written down.
-function hand_(id) {
+function hand_(id, drafts) {
   var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
   if (!c || c.status === 'draft') return { error: 'That campaign is not ready.' };
   try { unsubscribed_(); } catch (e) { console.log('Unsubscribe mail not looked at this time: ' + e); }
@@ -769,6 +769,8 @@ function hand_(id) {
   write_('Sends', rows);
   // Nothing is left for the timer to send while this is done by hand.
   c.status = 'approved'; write_('Campaigns', campaigns); idle_(campaigns);
+  // Drafts carry the message exactly as hmail would send it; only the hidden copies are added in Gmail.
+  for (var i = 0; i < Math.min(drafts, 6); i++) GmailApp.createDraft(me_(), c.subject, words_(c), { htmlBody: message_html_(c.text, c.sig, '', c.html), name: c.fromName || undefined });
   return { ok: true, subject: c.subject, html: message_html_(c.text, c.sig, '', c.html), emails: waiting.filter(function (r) { return r.status === 'queued'; }).map(function (r) { return r.email; }) };
 }
 function marksent_(id, emails) {
