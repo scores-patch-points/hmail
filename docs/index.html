@@ -1118,7 +1118,7 @@ function writeView() {
   }
   page([["New"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New email")),
     el("div", { class: "compose" },
-      el("div", {}, el("div", { class: "card" }, el("label", {}, "To", which), el("label", {}, "Or only a test, to one address", (() => { const n = el("input", { type: "email", placeholder: "you@example.com" }); n.value = letter.test; n.addEventListener("change", () => { letter.test = n.value; letter.held = null; writeView(); }); return n; })()), el("label", {}, "From name", field("fromName", "input", { placeholder: "Your name or business" })), el("label", {}, "Subject", field("subject", "input", {})), el("label", {}, "Message", field("text", "textarea", { rows: "12" }))),
+      el("div", {}, el("div", { class: "card" }, el("label", {}, "To", which), el("label", {}, "Or only a test, to one address", (() => { const n = el("input", { type: "text", inputmode: "email", autocomplete: "off", "data-1p-ignore": "", "data-lpignore": "true", placeholder: "Address to test with" }); n.value = letter.test; n.addEventListener("change", () => { letter.test = n.value; letter.held = null; writeView(); }); return n; })()), el("label", {}, "From name", field("fromName", "input", { placeholder: "Your name or business" })), el("label", {}, "Subject", field("subject", "input", {})), el("label", {}, "Message", field("text", "textarea", { rows: "12" }))),
         el("div", { class: "card" }, el("h2", {}, "Send from"), ...accounts().map(accountRow),
           button("plus", "Add another Gmail account", () => go("profile"), "plain")),
         order,
