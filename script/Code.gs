@@ -5,7 +5,7 @@ var SHEETS = {
   Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
   Traces: ['email', 'kind', 'at'],
   Threads: ['thread', 'email', 'mine', 'theirs'],
-  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status'],
+  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when'],
   Sends: ['campaign', 'email', 'status', 'at'],
   Kept: ['part']
 };
@@ -53,7 +53,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -69,6 +69,8 @@ function route_(name, query, body) {
   if (name === 'keep') return keep_(body);
   if (name === 'kept') return kept_();
   if (name === 'profile') return setProfile_(body);
+  if (name === 'schedule') return schedule_(body);
+  if (name === 'cancel') return cancel_(String(body.id || ''));
   if (name === 'send') return send_(String(body.id || ''), String(body.code || ''));
   if (name === 'outbox') return outbox_();
   if (name === 'inbox') return inbox_(Number(query.from) || 0);
@@ -223,7 +225,7 @@ function sort_(traces, threads) {
 // ---- what the website asks for ----
 function state_() {
   var p = PropertiesService.getScriptProperties();
-  return { status: 200, script: true, sender: me_(), fromName: me_(), profile: profile_(), cap: cap_(), today: today_(), checked: true, campaigns: [], review: null, brand: null, template: null, highlevel: null,
+  return { status: 200, script: true, sender: me_(), schedules: true, fromName: me_(), profile: profile_(), cap: cap_(), today: today_(), checked: true, campaigns: [], review: null, brand: null, template: null, highlevel: null,
     sheet: book_().getUrl(), blocked: read_('Contacts').filter(function (c) { return c.blocked; }).map(function (c) { return c.email; }).sort() };
 }
 function contacts_() {
@@ -490,6 +492,7 @@ function draft_(body) {
 function send_(id, code) {
   var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
   if (!c) return { error: 'That campaign is gone.' };
+  if (c.status === 'stopped') return { error: 'That campaign was cancelled.' };
   if (c.status === 'draft') {
     if (code.trim() !== c.code) return { error: 'That is not the code in the draft.' };
     c.status = 'approved'; write_('Campaigns', campaigns);
@@ -513,9 +516,57 @@ function send_(id, code) {
     write_('Sends', rows);
   }
   write_('Sends', rows);
-  if (!waiting.length || room <= 0) record_(c, rows);
+  if (sent && (!waiting.length || room <= 0)) record_(c, rows);
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
 }
+// ---- scheduled sends ----
+// A timer in your own Google account wakes every five minutes while anything is waiting, so no browser has to be open.
+function schedule_(body) {
+  var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === String(body.id || ''); })[0];
+  if (!c) return { error: 'That campaign is gone.' };
+  if (c.status === 'stopped') return { error: 'That campaign was cancelled.' };
+  if (c.status === 'draft' && String(body.code || '').trim() !== c.code) return { error: 'That is not the code in the draft.' };
+  var at = new Date(String(body.when || '')).getTime();
+  if (!(at > Date.now() - 60000 && at < Date.now() + 90 * 86400000)) return { error: 'Pick a time from now to ninety days ahead.' };
+  // The timer comes first: without your permission for it, nothing is marked as scheduled.
+  try { timer_(true); } catch (e) { return { error: 'This script is not yet allowed to send on a timer. Open it, run allowSchedules once and press Allow.' }; }
+  c.status = 'scheduled'; c.when = new Date(at).toISOString(); write_('Campaigns', campaigns);
+  return { ok: true, when: c.when };
+}
+function cancel_(id) {
+  var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
+  if (!c || c.status !== 'scheduled') return { error: 'That campaign is not waiting for a time.' };
+  c.status = 'stopped'; write_('Campaigns', campaigns);
+  idle_(campaigns);
+  return { ok: true };
+}
+function timer_(on) {
+  var mine = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'runDue'; });
+  if (on && !mine.length) ScriptApp.newTrigger('runDue').timeBased().everyMinutes(5).create();
+  if (!on) mine.forEach(function (t) { ScriptApp.deleteTrigger(t); });
+}
+function idle_(campaigns) { if (!campaigns.some(function (x) { return x.status === 'scheduled'; })) timer_(false); }
+function finish_(id, status) {
+  var campaigns = read_('Campaigns');
+  campaigns.forEach(function (x) { if (x.id === id) x.status = status; });
+  write_('Campaigns', campaigns);
+}
+/** Run once from the editor to allow sending on a timer. It sends nothing. */
+function allowSchedules() { ScriptApp.getProjectTriggers(); console.log('Scheduled sends are allowed.'); }
+/** The timer calls this. A campaign over the day's limit stays waiting and goes on when there is room. */
+function runDue() {
+  locked_(function () {
+    var started = Date.now();
+    read_('Campaigns').filter(function (c) { return c.status === 'scheduled' && new Date(c.when).getTime() <= Date.now(); }).forEach(function (c) {
+      var r;
+      do { r = send_(c.id, ''); } while (r.ok && r.left && !r.capped && r.sent && Date.now() - started < 240000);
+      // After a refusal from Gmail it is left for you to look at, never tried again by itself.
+      if (r.error) finish_(c.id, 'approved'); else if (!r.left) finish_(c.id, 'done');
+    });
+    idle_(read_('Campaigns'));
+  });
+}
+
 // Each campaign is also kept as a file on a message in your own mail, marked DO NOT DELETE.
 // Each is read and archived with no label, so it stays out of the way and is not tidied up by mistake.
 function file_(subject, name, data) {
@@ -576,7 +627,7 @@ function outbox_() {
   var rows = read_('Sends');
   return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
     var mine = rows.filter(function (r) { return r.campaign === c.id; });
-    return { id: c.id, at: c.at, subject: c.subject, text: c.text, status: c.status, people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
+    return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, status: c.status, people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
   }) };
 }
 
