@@ -325,7 +325,7 @@ function classify(rows, settings = {}, now = Date.now()) {
     const lists = (c.lists || "").split("\n").filter((l) => l && !["Clients", "Active clients", "Marketing", "All"].includes(l));
     if (markets) lists.push("Marketing");
     if (client && !lists.includes("Bouncy")) { lists.push("Clients"); if (c.heard && now - Date.parse(c.heard) < RECENT) lists.push("Active clients"); }
-    return { ...c, type: client ? "Client" : markets ? "Marketing" : kept ? c.type : "", lists: lists.join("\n") };
+    return { ...c, waiting: !markets && !!c.waiting, type: client ? "Client" : markets ? "Marketing" : kept ? c.type : "", lists: lists.join("\n") };
   });
 }
 // ---- end of who is who ----
@@ -476,7 +476,7 @@ async function person() {
   };
   page([back, [name]],
     el("header", {}, el("h1", {}, icon("user"), name), isScript() ? "" : button("paper-plane-tilt", "Write to them", () => { draft.lists = new Set(); draft.to = who; view = "new"; load(); }, "primary")),
-    isScript() ? el("div", { class: "row" }, guessed ? el("span", { class: "mute" }, "Name guessed from the address.") : "", button("pencil-simple", guessed || !known(c) ? "Add their name" : "Change name", async () => {
+    isScript() ? el("div", { class: "row" }, el("a", { class: "btn" + (d.waiting ? " primary" : ""), href: "https://mail.google.com/mail/?authuser=" + encodeURIComponent(store?.s.sender || "") + "#search/from%3A" + encodeURIComponent(who), target: "_blank", rel: "noreferrer" }, icon("arrow-bend-up-left"), "Reply in Gmail"), guessed ? el("span", { class: "mute" }, "Name guessed from the address.") : "", button("pencil-simple", guessed || !known(c) ? "Add their name" : "Change name", async () => {
       const typed = prompt("Their name", known(c) || guessed || "");
       if (typed && typed.trim()) { const r = await api("name", { email: who, name: typed.trim() }); if (r.ok) { if (isScript()) { const row = store?.d.contacts.find((x) => x.email === who); if (row) row.name = typed.trim(); } load(); } else alert(r.error); }
     }, "plain")) : "",
