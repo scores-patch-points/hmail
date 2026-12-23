@@ -86,6 +86,7 @@ function route_(name, query, body) {
     if (String(tab_('Opens').getLastRow()) !== (PropertiesService.getScriptProperties().getProperty('OPENS_KEPT') || String(tab_('Opens').getLastRow()))) locked_(history_);
     return outbox_();
   }
+  if (name === 'recipients') return recipients_(query);
   if (name === 'inbox') return inbox_(Number(query.from) || 0);
   if (name === 'thread') return thread_(String(query.id || ''), query.seen === '1');
   if (name === 'reply') return reply_(String(body.id || ''), String(body.text || ''), !!body.all);
@@ -117,6 +118,12 @@ function book_() {
 function read_(name) {
   var rows = tab_(name).getDataRange().getValues(), head = SHEETS[name];
   return rows.slice(1).map(function (r) { var o = {}; head.forEach(function (h, i) { o[h] = String(r[i] === undefined || r[i] === null ? '' : r[i]); }); return o; });
+}
+// Rewrites only the stretch of rows that changed, so a long list is not written out again after every few messages.
+function patch_(name, list, changed) {
+  if (!changed.length) return;
+  var head = SHEETS[name], a = list.indexOf(changed[0]), b = list.indexOf(changed[changed.length - 1]);
+  tab_(name).getRange(a + 2, 1, b - a + 1, head.length).setNumberFormat('@').setValues(list.slice(a, b + 1).map(function (o) { return head.map(function (h) { return safe_(o[h]); }); }));
 }
 // A cell that begins like a formula is kept as plain words.
 function safe_(v) { var s = String(v === undefined || v === null ? '' : v); return /^[=+\-@]/.test(s) ? "'" + s : s; }
@@ -580,11 +587,13 @@ function send_(id, code) {
     room = Math.min(room, Number(c.per) - rows.filter(function (r) { return r.campaign === id && r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length);
   }
   var waiting = rows.filter(function (r) { return r.campaign === id && r.status === 'queued'; });
-  waiting.forEach(function (r) { if (no[r.email]) r.status = 'skipped'; });
+  var held = waiting.filter(function (r) { return no[r.email]; });
+  held.forEach(function (r) { r.status = 'skipped'; });
+  if (held.length) write_('Sends', rows);
   waiting = waiting.filter(function (r) { return r.status === 'queued'; });
   while (waiting.length && room > 0 && Date.now() - started < BUDGET) {
     var batch = waiting.splice(0, Math.min(c.track ? 10 : 50, room)), now = new Date().toISOString(), at = 0;
-    batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); write_('Sends', rows);
+    batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); patch_('Sends', rows, batch);
     try {
       if (c.track) for (; at < batch.length; at++) {
         post_(batch[at].email, c.subject, words_(c, batch[at].mark), { htmlBody: message_html_(c.text, c.sig, batch[at].mark), name: c.fromName || undefined });
@@ -596,14 +605,13 @@ function send_(id, code) {
     } catch (e) {
       // The one in hand may or may not have gone. Those after it certainly did not, and wait.
       batch.forEach(function (r, i) { if (r.status === 'sending') { r.status = c.track && i > at ? 'queued' : 'unsure'; if (r.status === 'queued') r.at = ''; } });
-      write_('Sends', rows);
+      patch_('Sends', rows, batch);
       finish_(id, 'approved');
       history_();
       return { error: 'Gmail stopped the send: ' + String(e.message || e) + '. Check Sent before trying again.' };
     }
-    write_('Sends', rows);
+    patch_('Sends', rows, batch);
   }
-  write_('Sends', rows);
   // Whatever is left is handed to the timer, which carries on batch after batch with no browser open.
   var by = 'you';
   if (waiting.length) {
@@ -681,7 +689,14 @@ var HISTORY_SUBJECT = 'DO NOT DELETE - hmail send history';
 // A failure here never makes a send look failed.
 function history_() {
   try {
-    var data = outbox_().campaigns.filter(function (c) { return c.people.some(function (x) { return x.status !== 'queued'; }); });
+    var opens = opens_(), rows = read_('Sends'), size = 0, data = [];
+    // Newest first, leaving out the oldest once the file would grow past what a draft comfortably holds.
+    read_('Campaigns').reverse().forEach(function (c) {
+      var people = rows.filter(function (r) { return r.campaign === c.id; });
+      if (size > 12e6 || !people.some(function (x) { return x.status !== 'queued'; })) return;
+      var one = { id: c.id, at: c.at, subject: c.subject, text: c.text, people: people.map(function (r) { return { email: r.email, status: r.status, at: r.at, opened: (r.mark && opens[r.mark]) || '' }; }) };
+      size += JSON.stringify(one).length; data.push(one);
+    });
     var file = Utilities.newBlob(JSON.stringify(data), 'application/json', 'hmail-history.json');
     var body = 'DO NOT DELETE and do not send. hmail keeps the history of your sends in the file on this draft.';
     var p = PropertiesService.getScriptProperties(), id = p.getProperty('HISTORY_DRAFT'), draft = null;
@@ -732,14 +747,37 @@ function setProfile_(body) {
   }
   return { ok: true, profile: next };
 }
-function outbox_() {
-  var rows = read_('Sends'), opens = {};
+function opens_() {
+  var opens = {};
   read_('Opens').forEach(function (o) { var at = o.at.replace(/^t/, ''); if (!opens[o.mark] || at < opens[o.mark]) opens[o.mark] = at; });
+  return opens;
+}
+// Counts only: a list may hold tens of thousands, and is looked through a page at a time.
+function outbox_() {
+  var opens = opens_(), by = {};
+  read_('Sends').forEach(function (r) {
+    var t = by[r.campaign] || (by[r.campaign] = { total: 0, sent: 0, queued: 0, opened: 0, hours: {} });
+    t.total++;
+    if (r.status === 'queued') t.queued++;
+    if (r.status !== 'sent') return;
+    var hour = r.at.slice(0, 13), h = t.hours[hour] || (t.hours[hour] = { at: r.at, sent: 0, opened: 0 });
+    t.sent++; h.sent++;
+    if (r.mark && opens[r.mark]) { t.opened++; h.opened++; }
+  });
   return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
-    var mine = rows.filter(function (r) { return r.campaign === c.id; });
+    var t = by[c.id] || { total: 0, sent: 0, queued: 0, opened: 0, hours: {} };
     return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, status: c.status, track: !!c.track, per: Number(c.per) || 0,
-      people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at, opened: (r.mark && opens[r.mark]) || '' }; }) };
+      total: t.total, sent: t.sent, queued: t.queued, opened: t.opened, batches: Object.keys(t.hours).sort().map(function (k) { return t.hours[k]; }) };
   }) };
+}
+function recipients_(query) {
+  var opens = opens_(), id = String(query.id || ''), show = String(query.show || 'all'), q = String(query.q || '').toLowerCase(), from = Math.max(0, Number(query.from) || 0);
+  var found = read_('Sends').filter(function (r) {
+    if (r.campaign !== id || (q && r.email.indexOf(q) < 0)) return false;
+    var opened = !!(r.mark && opens[r.mark]);
+    return show === 'opened' ? opened : show === 'unopened' ? r.status === 'sent' && !opened : show === 'waiting' ? r.status === 'queued' : show === 'problem' ? r.status === 'skipped' || r.status === 'unsure' : true;
+  });
+  return { total: found.length, from: from, rows: found.slice(from, from + 100).map(function (r) { return { email: r.email, status: r.status, at: r.at, opened: (r.mark && opens[r.mark]) || '' }; }) };
 }
 
 // ---- the backup ----
