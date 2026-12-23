@@ -1020,7 +1020,7 @@ function split(emails, rooms) {
   return parts;
 }
 // ---- end of sharing out ----
-const letter = { subject: "", text: "", fromName: "", list: "Clients", off: new Set(), rooms: new Map(), held: null, said: "" };
+const letter = { subject: "", text: "", fromName: "", list: "Clients", off: new Set(), rooms: new Map(), held: null, said: "", track: true, per: "", test: "" };
 async function readRooms() {
   for (const a of accounts()) {
     if (letter.rooms.has(a.server)) continue;
@@ -1029,14 +1029,22 @@ async function readRooms() {
     if (view === "new" && !typing()) writeView();
   }
 }
-const recipients = () => seen().contacts.filter((c) => !c.blocked && c.type !== "Marketing" && (c.lists || "").split("\n").includes(letter.list)).map((c) => c.email);
+// Who goes first: someone waiting on you, then active clients, then by how much and how lately you have heard from them.
+const rank = (c) => (c.waiting ? 4 : 0) + ((c.lists || "").split("\n").includes("Active clients") ? 2 : 0) + (c.type === "Client" ? 1 : 0);
+const prioritised = (people) => people.map((c) => [c, rank(c), activation(c)]).sort((a, b) => b[1] - a[1] || b[2] - a[2] || a[0].email.localeCompare(b[0].email)).map(([c]) => c);
+const audience = () => prioritised(seen().contacts.filter((c) => !c.blocked && c.type !== "Marketing" && (c.lists || "").split("\n").includes(letter.list)));
+const recipients = () => (letter.test.trim() ? [letter.test.trim().toLowerCase()] : audience().map((c) => c.email));
+// [name](https://address) becomes a link, as it will in the sent message.
+const linked = (text) => text.split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)"<>]+\))/).map((part) => { const m = part.match(/^\[\s*(.+?)\s*\]\((.+)\)$/); return m ? el("a", { href: m[2], target: "_blank", rel: "noopener" }, m[1]) : part.replace(/^[ \t]*[*-][ \t]+/gm, "\u2022 "); });
+// Fifty of each day's limit are left for your ordinary mail unless you say otherwise.
+const perDay = () => Math.max(1, Math.floor(Number(letter.per)) || Math.max(50, ...[...letter.rooms.values()].map((r) => (r.room || 0) - 50)));
 function writeView() {
   readRooms();
   letter.fromName = letter.fromName || profile().fromName || "";
   const lists = [...listsOf(seen().contacts)].filter(([l]) => !["All", "Marketing", "Bouncy", "Unconfirmed"].includes(l));
   const chosen = () => accounts().filter((a) => !letter.off.has(a.server) && !letter.rooms.get(a.server)?.broken);
   const preview = el("div", { class: "card preview-text" });
-  const draw = () => preview.replaceChildren(el("b", {}, letter.subject || "Subject"), el("div", {}, (letter.text || "Your message") + (profile().signature ? "\n\n" + profile().signature : "")), el("small", { class: "mute" }, "-- A line saying how to unsubscribe is added at the end."));
+  const draw = () => preview.replaceChildren(el("b", {}, letter.subject || "Subject"), el("div", {}, ...linked((letter.text || "Your message") + (profile().signature ? "\n\n" + profile().signature : ""))), el("small", { class: "mute" }, "-- A line saying how to unsubscribe is added at the end."));
   const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = letter[key]; n.addEventListener("input", () => { letter[key] = n.value; letter.held = null; draw(); }); return n; };
   const which = el("select", { "aria-label": "List" }, ...lists.map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
   which.value = letter.list; which.addEventListener("change", () => { letter.list = which.value; letter.held = null; writeView(); });
@@ -1044,11 +1052,22 @@ function writeView() {
   const accountRow = (a) => { const info = letter.rooms.get(a.server), box = el("input", { type: "checkbox" }), i = using.findIndex((x) => x.server === a.server); box.checked = !letter.off.has(a.server) && !info?.broken; box.disabled = !!info?.broken;
     box.addEventListener("change", () => { box.checked ? letter.off.delete(a.server) : letter.off.add(a.server); letter.held = null; writeView(); });
     return el("label", { class: "switch" }, box, el("span", {}, info?.email || a.email || "Checking…"), el("small", { class: "mute" }, info ? (info.broken ? "not answering" : (i >= 0 ? parts[i].length + " of them · " : "") + info.room + " left today") : "")); };
+  const tracked = el("input", { type: "checkbox" }); tracked.checked = letter.track;
+  tracked.addEventListener("change", () => { letter.track = tracked.checked; letter.held = null; writeView(); });
+  const batch = el("input", { type: "number", min: "1", "aria-label": "Most to send each day", style: "max-width:120px;margin:0" }); batch.value = String(perDay());
+  batch.addEventListener("change", () => { letter.per = batch.value; letter.held = null; writeView(); });
+  const daily = Math.min(perDay() * Math.max(1, using.length), Math.max(1, to.length)), days = Math.ceil(to.length / daily);
+  const order = el("div", { class: "card" }, el("h2", {}, "Order and batches"),
+    el("p", { class: "mute" }, "Waiting on you first, then active clients, then whoever you have heard from most and latest."),
+    el("p", {}, to.length ? "First up: " + audience().slice(0, 5).map((c) => c.name || c.email).join(", ") : "Nobody on this list yet."),
+    el("label", {}, "Most to send each day, per account", batch),
+    el("p", {}, to.length + " people · about " + days + (days === 1 ? " day" : " days")),
+    el("label", { class: "switch" }, tracked, el("span", {}, "Track opens"), el("small", { class: "mute" }, "sends each person their own copy")));
   const said = el("p", { class: "mute", role: "status" }, letter.said), say = (t) => { letter.said = t; said.textContent = t; };
   const hold = button("envelope-simple", "Put a draft in my Gmail", async () => {
     if (!using.length) return say("Choose an account.");
     hold.disabled = true; say("Making the draft…");
-    const first = await callAt(using[0], "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails: parts[0] }).catch(() => ({ error: "Could not reach " + (using[0].email || "your script") + "." }));
+    const first = await callAt(using[0], "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails: parts[0], track: letter.track, per: perDay(), home: using[0].server }).catch(() => ({ error: "Could not reach " + (using[0].email || "your script") + "." }));
     if (first.error) { hold.disabled = false; return say(first.error); }
     letter.held = { first: using[0], id: first.id, rest: using.slice(1).map((a, i) => ({ a, emails: parts[i + 1] })).filter((x) => x.emails.length) };
     say(""); writeView();
@@ -1067,14 +1086,14 @@ function writeView() {
       const problems = r.error ? [r.error] : [];
       let waiting = left;
       for (const { a, emails } of held.rest) {
-        const made = await callAt(a, "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails, approved: true }).catch(() => ({ error: "not answering" }));
+        const made = await callAt(a, "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails, approved: true, track: letter.track, per: perDay(), home: a.server }).catch(() => ({ error: "not answering" }));
         if (made.error) { problems.push((a.email || "An account") + ": " + made.error); continue; }
         r = await callAt(a, "send", { id: made.id }).catch(() => ({ error: "no answer; check its Sent folder" }));
         if (r.error) { problems.push((a.email || "An account") + ": " + r.error); continue; }
         sent += r.sent; left = r.left; await more(a, made.id); waiting += left;
       }
       letter.held = null; letter.rooms.clear();
-      letter.said = "Sent to " + sent + "." + (waiting ? " " + waiting + " wait for tomorrow's limit; send them from the Outbox." : "") + (problems.length ? " " + problems.join(" ") : "");
+      letter.said = "Sent to " + sent + "." + (waiting ? " " + waiting + " to go: they are sent a batch a day, even with your browser closed. Watch it in the Outbox." : "") + (problems.length ? " " + problems.join(" ") : "");
       writeView();
     }, "primary");
     const when = el("input", { type: "datetime-local", "aria-label": "When to send", style: "max-width:240px;margin:0" });
@@ -1086,7 +1105,7 @@ function writeView() {
       if (first.error) { later.disabled = false; return say(first.error); }
       const problems = [];
       for (const { a, emails } of held.rest) {
-        const made = await callAt(a, "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails, approved: true }).catch(() => ({ error: "not answering" }));
+        const made = await callAt(a, "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails, approved: true, track: letter.track, per: perDay(), home: a.server }).catch(() => ({ error: "not answering" }));
         const set = made.error ? made : await callAt(a, "schedule", { id: made.id, when: at }).catch(() => ({ error: "not answering" }));
         if (set.error) problems.push((a.email || "An account") + ": " + set.error);
       }
@@ -1099,9 +1118,10 @@ function writeView() {
   }
   page([["New"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New email")),
     el("div", { class: "compose" },
-      el("div", {}, el("div", { class: "card" }, el("label", {}, "To", which), el("label", {}, "From name", field("fromName", "input", { placeholder: "Your name or business" })), el("label", {}, "Subject", field("subject", "input", {})), el("label", {}, "Message", field("text", "textarea", { rows: "12" }))),
+      el("div", {}, el("div", { class: "card" }, el("label", {}, "To", which), el("label", {}, "Or only a test, to one address", (() => { const n = el("input", { type: "email", placeholder: "you@example.com" }); n.value = letter.test; n.addEventListener("change", () => { letter.test = n.value; letter.held = null; writeView(); }); return n; })()), el("label", {}, "From name", field("fromName", "input", { placeholder: "Your name or business" })), el("label", {}, "Subject", field("subject", "input", {})), el("label", {}, "Message", field("text", "textarea", { rows: "12" }))),
         el("div", { class: "card" }, el("h2", {}, "Send from"), ...accounts().map(accountRow),
           button("plus", "Add another Gmail account", () => go("profile"), "plain")),
+        order,
         el("div", { class: "row" }, hold), said, release),
       el("div", { class: "out" }, preview)));
   draw();
@@ -1109,10 +1129,10 @@ function writeView() {
 let outboxes = null;
 async function sentView() {
   const show = () => page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
-    ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
+    ...(outboxes ? [button("arrows-clockwise", "Refresh", () => { outboxes = null; sentView(); }, "plain")] : []), ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
       const n = (s) => c.people.filter((x) => x.status === s).length, queued = n("queued");
-      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("span", { class: "mute" }, "  " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its code" : c.status === "scheduled" ? "scheduled for " + new Date(c.when).toLocaleString() : c.status === "stopped" ? "cancelled" : n("sent") + " sent" + (queued ? ", " + queued + " waiting" : "") + (n("unsure") ? ", " + n("unsure") + " unsure" : "")))),
-        el("div", { class: "preview-text" }, c.text), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
+      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.people.length || 1), value: String(n("sent")), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + n("sent") + " of " + c.people.length + " sent" + (c.track ? " · " + c.people.filter((x) => x.opened).length + " opened" + (n("sent") ? " (" + Math.round((100 * c.people.filter((x) => x.opened).length) / n("sent")) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its code" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished")),
+        el("div", { class: "preview-text" }, c.text), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.opened ? " (opened)" : x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
         c.status === "scheduled" ? el("div", { class: "row" },
           button("x", "Cancel", async () => { const r = await callAt(c.account, "cancel", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }, "plain")) : "",
         queued && c.status === "approved" ? button("paper-plane-tilt", "Send the " + queued + " waiting", async () => { const r = await callAt(c.account, "send", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }) : "");
