@@ -125,7 +125,7 @@ async function api(path, body) {
   const out = await request(path, body);
   if (out.status !== 401 || path === "state" || path === "login") return out;
   app.replaceChildren();
-  view = "home"; checked = false; opened = ""; note = "";
+  view = "home"; checked = false; opened = ""; note = ""; painted = false; localStorage.removeItem("copy");
   history.replaceState(null, "", location.pathname);
   load();
   return new Promise(() => {});
@@ -242,7 +242,7 @@ function topbar() {
   return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, wordmark()),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); painted = false; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -253,7 +253,9 @@ const page = (trail, ...parts) => app.replaceChildren(topbar(), trail.length ? c
 const draft = { fromName: "", subject: "", preview: "", body: "", to: "", blocks: null, lists: new Set() };
 let counted = 0;
 const picked = new Set(), filter = { words: "", list: "" };
-let note = "", checked = false;
+let note = "", checked = false, painted = false;
+// Your script takes a few seconds to answer, so the last contacts seen here are shown at once and then brought up to date.
+const saved = () => { try { return isScript() && localStorage.getItem("token:" + server) && JSON.parse(localStorage.getItem("copy") || "null"); } catch { return null; } };
 
 const setup = (sender, name, label, path) => el("p", {},
   el("a", { class: "btn", target: "_blank", rel: "noreferrer", href: "https://myaccount.google.com/" + path + "?authuser=" + encodeURIComponent(sender || "") }, icon(name), label, icon("arrow-square-out")));
@@ -716,6 +718,9 @@ function compose(s) {
 async function load() {
   clearTimeout(timer);
   if (!hosted && !server) return start();
+  const copy = view === "contacts" || view === "home" ? saved() : null;
+  if (copy && !painted && copy.server === server) { painted = true; sender = copy.s.sender; view = "contacts"; app.classList.add("wide"); contacts(copy.d, copy.s); }
+  const early = isScript() && view !== "person" ? api("contacts") : null;
   let s;
   try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
   if (s.status === 401) return hosted ? login(s.sender) : start(isScript() && localStorage.getItem("token:" + server) ? "Please sign in again." : undefined);
@@ -736,7 +741,15 @@ async function load() {
   if (view === "outbox") return outbox(s);
   if (view === "message") return message(s);
   if (view === "person") return person(s);
-  if (view === "contacts") return contacts(await api("contacts"), s);
+  if (view === "contacts") {
+    const d = await (early || api("contacts"));
+    if (!isScript()) return contacts(d, s);
+    try { localStorage.setItem("copy", JSON.stringify({ server, s, d })); } catch { /* too big to keep: it just loads each time */ }
+    // Redraw unless someone is in the middle of typing.
+    if (painted && document.activeElement.matches("input, textarea, select")) return;
+    painted = true;
+    return contacts(d, s);
+  }
   home(s);
   if (Date.now() - counted > 3e5) { counted = Date.now(); api("allowance", {}).then((a) => a.checked !== s.checked && view === "home" && load()).catch(() => {}); }
   timer = setTimeout(() => { if (!document.activeElement.matches("textarea, input")) load(); }, 15000);
