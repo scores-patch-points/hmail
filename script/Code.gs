@@ -278,7 +278,9 @@ function inbox_(from) {
     var last = messages[messages.length - 1], mine = addresses_(last.getFrom()).indexOf(me) >= 0;
     var who = mine ? last.getTo() : last.getFrom();
     return { id: t.getId(), who: who, email: addresses_(who).filter(function (a) { return a !== me; })[0] || me, subject: last.getSubject() || '(no subject)', at: last.getDate().toISOString(),
-      snippet: last.getPlainBody().slice(0, 300).replace(/\s+/g, ' ').slice(0, 140), unread: t.isUnread(), waiting: !mine, count: messages.length };
+      snippet: last.getPlainBody().slice(0, 300).replace(/\s+/g, ' ').slice(0, 140), unread: t.isUnread(), waiting: !mine, count: messages.length,
+      // Sent by a machine or to a mailing list, in a conversation you never wrote in: nobody is waiting for an answer.
+      auto: !messages.some(function (m) { return addresses_(m.getFrom()).indexOf(me) >= 0; }) && !!(last.getHeader('List-Unsubscribe') || last.getHeader('List-Id') || /bulk|list|junk/i.test(last.getHeader('Precedence')) || /auto-/i.test(last.getHeader('Auto-Submitted'))) };
   }).filter(Boolean) };
 }
 function thread_(id) {
