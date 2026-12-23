@@ -21,9 +21,9 @@ const threads = [
   { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
 ].map((t) => ({ ...t, getId: () => t.id, getMessages: () => t.messages, isUnread: () => false, moveToArchive: () => archived.push(t.id) }));
 let searches = [], visitor = "", archived = [];
-const records = [], kept = [], triggers = [];
+const kept = [], trashed = [], triggers = [];
 function settingsDraft(subject, file) {
-  const d = { file, writes: 1, getId: () => "d1", getMessage: () => ({ getSubject: () => subject, getAttachments: () => [{ getDataAsString: () => d.file.data }] }), update: (to, s, body, opts) => { d.file = opts.attachments[0]; d.writes++; return d; } };
+  const id = "d" + (kept.length + 1), d = { file, writes: 1, getId: () => id, getMessage: () => ({ getSubject: () => subject, getAttachments: () => [{ getDataAsString: () => d.file.data }] }), update: (to, s, body, opts) => { d.file = opts.attachments[0]; d.writes++; return d; } };
   kept.push(d); return d;
 }
 const replies = [], drafts = [], outgoing = [];
@@ -41,8 +41,9 @@ const g = {
     search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
     getDrafts: () => [...kept], getDraft: (id) => kept.find((d) => d.getId() === id),
-    createDraft: (to, subject, body, opts) => subject.endsWith("hmail settings") ? settingsDraft(subject, opts.attachments[0]) : opts?.attachments
-      ? { send: () => { records.push({ to, subject, file: opts.attachments[0] }); return { getThread: () => ({ markRead() {}, moveToArchive() {} }) }; } }
+    createDraft: (to, subject, body, opts) => subject.endsWith("hmail settings") ? settingsDraft(subject, opts.attachments[0])
+            : /history$/.test(subject) ? settingsDraft(subject, opts.attachments[0])
+      : opts ? { send: () => { outgoing.push({ to, subject, body, ...opts }); return { moveToTrash: () => trashed.push(to) }; }, deleteDraft() {} }
       : drafts.push({ to, subject, body }),
     sendEmail: (to, subject, body, opts) => outgoing.push({ to, subject, body, ...opts }),
     getThreadById: (id) => threads.find((t) => t.id === id),
@@ -182,21 +183,21 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
 }
 // Each finished send leaves its data on a message to yourself.
 {
-  assert(records.length > 0);
-  const last = records.at(-1), data = JSON.parse(last.file.data);
-  assert.equal(last.to, ME); assert.equal(last.file.name, "hmail-campaign-" + data.id + ".json");
-  assert(data.people.some((p) => p.status === "sent"));
+  const history = kept.filter((d) => d.getMessage().getSubject() === "DO NOT DELETE - hmail send history");
+  assert.equal(history.length, 1, "one draft, rewritten");
+  assert.equal(history[0].file.name, "hmail-history.json");
+  assert(JSON.parse(history[0].file.data).some((c) => c.people.some((p) => p.status === "sent")));
+  assert.equal(trashed.length, outgoing.length, "every sent copy is tidied away");
 }
 // Settings live in one draft, rewritten in place; it signs what you send, and a script with none reads it back.
 {
-  const sent = records.length;
   assert.equal(ask("profile", { account: "Rides Co", fromName: "Rides", signature: "The Rides team" }).profile.account, "Rides Co");
   ask("settings", { off: ["Older export"], never: [] });
-  assert.equal(kept.length, 1);
-  const writes = kept[0].writes;
+  const mine = () => kept.filter((d) => d.getMessage().getSubject() === "DO NOT DELETE - hmail settings");
+  assert.equal(mine().length, 1);
+  const writes = mine()[0].writes;
   ask("settings", { off: ["Older export"], never: [] });
-  assert.equal(kept[0].writes, writes);
-  assert.equal(records.length, sent);
+  assert.equal(mine()[0].writes, writes);
   delete props.PROFILE; delete props.SETTINGS; delete props.SETTINGS_DRAFT;
   assert.equal(ask("state").profile.fromName, "Rides");
   assert.deepEqual(ask("contacts").settings.off, ["Older export"]);

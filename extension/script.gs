@@ -79,7 +79,11 @@ function route_(name, query, body) {
   if (name === 'schedule') return schedule_(body);
   if (name === 'cancel') return cancel_(String(body.id || ''));
   if (name === 'send') return send_(String(body.id || ''), String(body.code || ''));
-  if (name === 'outbox') return outbox_();
+  if (name === 'outbox') {
+    // Opens that have arrived since the history was last written are added to it.
+    if (String(tab_('Opens').getLastRow()) !== (PropertiesService.getScriptProperties().getProperty('OPENS_KEPT') || String(tab_('Opens').getLastRow()))) locked_(history_);
+    return outbox_();
+  }
   if (name === 'inbox') return inbox_(Number(query.from) || 0);
   if (name === 'thread') return thread_(String(query.id || ''), query.seen === '1');
   if (name === 'reply') return reply_(String(body.id || ''), String(body.text || ''), !!body.all);
@@ -532,10 +536,10 @@ function send_(id, code) {
     batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); write_('Sends', rows);
     try {
       if (c.track) for (; at < batch.length; at++) {
-        GmailApp.sendEmail(batch[at].email, c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), batch[at].mark), name: c.fromName || undefined });
+        post_(batch[at].email, c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), batch[at].mark), name: c.fromName || undefined });
         batch[at].status = 'sent'; sent++; room--;
       } else {
-        GmailApp.sendEmail(me_(), c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), ''), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
+        post_(me_(), c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), ''), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
         batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
       }
     } catch (e) {
@@ -543,13 +547,12 @@ function send_(id, code) {
       batch.forEach(function (r, i) { if (r.status === 'sending') { r.status = c.track && i > at ? 'queued' : 'unsure'; if (r.status === 'queued') r.at = ''; } });
       write_('Sends', rows);
       finish_(id, 'approved');
-      record_(c, rows);
+      history_();
       return { error: 'Gmail stopped the send: ' + String(e.message || e) + '. Check Sent before trying again.' };
     }
     write_('Sends', rows);
   }
   write_('Sends', rows);
-  if (sent && (!waiting.length || room <= 0)) record_(c, rows);
   // Whatever is left is handed to the timer, which carries on batch after batch with no browser open.
   var by = 'you';
   if (waiting.length) {
@@ -559,6 +562,7 @@ function send_(id, code) {
       write_('Campaigns', campaigns);
     } catch (e) { console.log('No timer: ' + e); }
   } else finish_(id, 'done');
+  if (sent) history_();
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0, carries: by === 'timer' };
 }
 // ---- scheduled sends ----
@@ -609,22 +613,28 @@ function runDue() {
   });
 }
 
-// Each campaign is also kept as a file on a message in your own mail, marked DO NOT DELETE.
-// Each is read and archived with no label, so it stays out of the way and is not tidied up by mistake.
-function file_(subject, name, data) {
-  var file = Utilities.newBlob(JSON.stringify(data), 'application/json', name);
-  var message = GmailApp.createDraft(me_(), 'DO NOT DELETE - ' + subject, 'DO NOT DELETE. hmail keeps its data in the file on this message.', { attachments: [file] }).send();
-  var thread = message.getThread();
-  thread.markRead();
-  thread.moveToArchive();
-  return message.getId();
+// Sent copies would bury your own mail, so each goes to the Trash once it has left. Who got what, and who opened it,
+// is kept in one draft in your Gmail, marked DO NOT DELETE and rewritten after every batch.
+function post_(to, subject, body, options) {
+  var draft = GmailApp.createDraft(to, subject, body, options), message;
+  try { message = draft.send(); } catch (e) { try { draft.deleteDraft(); } catch (x) { console.log('A draft is left over: ' + x); } throw e; }
+  // It has gone. Failing to tidy it away must not look like failing to send it.
+  try { message.moveToTrash(); } catch (e) { console.log('Sent copy not moved to Trash: ' + e); }
 }
+var HISTORY_SUBJECT = 'DO NOT DELETE - hmail send history';
 // A failure here never makes a send look failed.
-function record_(c, rows) {
+function history_() {
   try {
-    file_('hmail campaign record ' + c.id.slice(0, 8), 'hmail-campaign-' + c.id + '.json', { id: c.id, at: c.at, subject: c.subject, text: c.text, fromName: c.fromName,
-      people: rows.filter(function (r) { return r.campaign === c.id; }).map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) });
-  } catch (e) { console.log('Campaign record not saved: ' + e); }
+    var data = outbox_().campaigns.filter(function (c) { return c.people.some(function (x) { return x.status !== 'queued'; }); });
+    var file = Utilities.newBlob(JSON.stringify(data), 'application/json', 'hmail-history.json');
+    var body = 'DO NOT DELETE and do not send. hmail keeps the history of your sends in the file on this draft.';
+    var p = PropertiesService.getScriptProperties(), id = p.getProperty('HISTORY_DRAFT'), draft = null;
+    if (id) { try { draft = GmailApp.getDraft(id); } catch (e) { console.log('The history draft is gone; making another.'); } }
+    if (!draft) draft = GmailApp.getDrafts().filter(function (d) { return d.getMessage().getSubject() === HISTORY_SUBJECT; })[0];
+    draft = draft ? draft.update(me_(), HISTORY_SUBJECT, body, { attachments: [file] }) : GmailApp.createDraft(me_(), HISTORY_SUBJECT, body, { attachments: [file] });
+    p.setProperty('HISTORY_DRAFT', draft.getId());
+    p.setProperty('OPENS_KEPT', String(tab_('Opens').getLastRow()));
+  } catch (e) { console.log('History not saved: ' + e); }
 }
 // All your settings live in one draft in your own Gmail, rewritten in place each time something changes.
 var SETTINGS_SUBJECT = 'DO NOT DELETE - hmail settings';
