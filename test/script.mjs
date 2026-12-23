@@ -33,7 +33,7 @@ const g = {
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = String(v)), deleteProperty: (k) => delete props[k] }) },
   SpreadsheetApp: { create: () => (books.b1 = book()), openById: () => books.b1 },
   Utilities: { newBlob: (data, type, name) => ({ data, type, name }), getUuid: () => crypto.randomUUID(), parseCsv: (t) => t.trim().split(/\r?\n/).map((l) => l.split(",")) },
-  ScriptApp: { getProjectTriggers: () => [...triggers], deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1), newTrigger: (fn) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn }) }) }) }), getService: () => ({ getUrl: () => "https://script.google.com/macros/s/x/exec" }) },
+  ScriptApp: { getProjectTriggers: () => [...triggers], deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1), newTrigger: (fn) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn, every: "minutes" }) }), everyDays: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn, every: "days" }) }) }) }), getService: () => ({ getUrl: () => "https://script.google.com/macros/s/x/exec" }) },
   Session: { getEffectiveUser: () => ({ getEmail: () => ME }), getActiveUser: () => ({ getEmail: () => visitor }) },
   HtmlService: { createHtmlOutput: (html) => ({ html, setTitle() { return this; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
