@@ -284,8 +284,8 @@ console.log("preview test passed");
   const before = outgoing.length;
   const made = ask("draft", { subject: "Leave", text: "Hi", emails: ["bye@t.org"], approved: true, track: true, home: "https://script.google.com/macros/s/AKtrack/exec" });
   ask("send", { id: made.id });
-  const mark = outgoing[before].htmlBody.match(/unsubscribe\.html\?s=AKtrack&u=(m[0-9a-f]{32})"[^>]*>Unsubscribe/)[1];
-  assert.match(outgoing[before].body, /Unsubscribe: https:\/\/scores-patch-points\.github\.io\/hmail\/unsubscribe\.html\?s=AKtrack&u=m/);
+  const mark = outgoing[before].htmlBody.match(/hyphae\.social\/hmail\/\?u=(m[0-9a-f]{32})&amp;s=AKtrack"[^>]*>Unsubscribe/)[1];
+  assert.match(outgoing[before].body, /Unsubscribe: https:\/\/hyphae\.social\/hmail\/\?u=m[0-9a-f]{32}&s=AKtrack/);
   assert.match(g.doGet({ parameter: { u: mark } }).html, /Yes, unsubscribe me/);
   assert(!ask("state").blocked.includes("bye@t.org"), "looking does not unsubscribe");
   assert.match(g.doGet({ parameter: { u: mark, yes: "1" } }).html, /You are unsubscribed/);
@@ -308,3 +308,16 @@ console.log("unsubscribe test passed");
   assert(!/script|onerror/.test(m.htmlBody));
 }
 console.log("rich message test passed");
+// Nobody on the do-not-email list is added or written to, whether given as a name, an address or a domain.
+{
+  ask("block", { emails: "Jo Q. Public\n@nope.example\nexact@t.org\nab" });
+  assert.deepEqual(ask("state").never.slice(-3), ["jo q. public", "@nope.example", "exact@t.org"]);
+  ask("import", { text: "Email,Name\njoqpublic@a.org,\nx@b.org,Jo Q Public\ny@mail.nope.example,\nexact@t.org,\nfine@t.org,Fine Person" });
+  const emails = ask("contacts").contacts.map((c) => c.email);
+  assert(emails.includes("fine@t.org"));
+  for (const e of ["joqpublic@a.org", "x@b.org", "y@mail.nope.example", "exact@t.org"]) assert(!emails.includes(e), e + " was added");
+  assert.match(ask("draft", { subject: "N", text: "Hi", emails: ["jo.q.public@c.org", "z@nope.example"], approved: true }).error, /Nobody/);
+  ask("block", { emails: "@nope.example", remove: true });
+  assert(!ask("state").never.includes("@nope.example"));
+}
+console.log("do-not-email test passed");
