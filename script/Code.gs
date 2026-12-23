@@ -60,7 +60,7 @@ function route_(name, query, body) {
   if (name === 'state') return state_();
   if (name === 'contacts') return changes_(contacts_(), body.have);
   if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
-  if (name === 'inbox') return inbox_();
+  if (name === 'inbox') return inbox_(Number(query.from) || 0);
   if (name === 'thread') return thread_(String(query.id || ''));
   if (name === 'reply') return reply_(String(body.id || ''), String(body.text || ''), !!body.all);
   if (name === 'archive') return archive_(String(body.id || ''));
@@ -270,9 +270,9 @@ function message_(id) {
 }
 
 // ---- the inbox ----
-function inbox_() {
-  var me = me_(), threads = GmailApp.search('in:inbox', 0, 50), all = threads.length ? GmailApp.getMessagesForThreads(threads) : [];
-  return { threads: threads.map(function (t, i) {
+function inbox_(from) {
+  var me = me_(), threads = GmailApp.search('in:inbox', from, 15), all = threads.length ? GmailApp.getMessagesForThreads(threads) : [];
+  return { more: threads.length === 15, next: from + threads.length, threads: threads.map(function (t, i) {
     var messages = all[i].filter(function (m) { return !m.isDraft(); });
     if (!messages.length) return null;
     var last = messages[messages.length - 1], mine = addresses_(last.getFrom()).indexOf(me) >= 0;

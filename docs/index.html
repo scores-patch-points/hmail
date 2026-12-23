@@ -895,6 +895,7 @@ async function fromScript() {
   api("google", {}).then((r) => r.ok && again()).catch(() => {});
   (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } again(); })().catch(() => {});
   ahead().catch(() => {});
+  readInbox();
 }
 // Someone's mail is kept once fetched, until there is something new with them.
 const stamp = (who) => { const c = store?.d.contacts.find((x) => x.email === who); return c ? c.heard + "|" + c.talks : ""; };
@@ -914,16 +915,24 @@ async function ahead() {
   }
 }
 // ---- the inbox ----
-const mailbox = { threads: null, open: "", all: false, read: new Map(), drafts: new Map(), loading: false, at: 0, error: "" };
+const mailbox = { threads: null, open: "", all: false, read: new Map(), drafts: new Map(), loading: false, at: 0, error: "", more: false, next: 0, scroll: 0 };
 const marketer = (email) => { const c = store && seen().contacts.find((x) => x.email.toLowerCase() === email); const d = email.split("@")[1] || ""; return c ? c.type === "Marketing" : SELLERS.test(d) || ROBOT.test(email); };
 const owed = (t) => t.waiting && !marketer(t.email);
 const nameOf = (who) => who.replace(/<[^>]*>/g, "").replace(/"/g, "").trim() || who.replace(/[<>]/g, "");
-async function readInbox() {
-  if (mailbox.loading) return;
+// A screenful at a time: the newest first, older ones as you reach the bottom.
+async function readInbox(older) {
+  if (mailbox.loading || (older && !mailbox.more)) return;
   mailbox.loading = true;
-  const r = await api("inbox").catch(() => ({ error: "Could not reach your script." }));
-  Object.assign(mailbox, { loading: false, at: Date.now(), error: r.error || "", threads: r.threads || mailbox.threads });
+  const r = await api("inbox?from=" + (older ? mailbox.next : 0)).catch(() => ({ error: "Could not reach your script." }));
+  Object.assign(mailbox, { loading: false, at: Date.now(), error: r.error || "" });
+  if (r.threads) {
+    const had = older ? mailbox.threads : [];
+    Object.assign(mailbox, { threads: [...had, ...r.threads.filter((t) => !had.some((x) => x.id === t.id))], more: !!r.more, next: r.next });
+  }
   if (view === "inbox" && !typing()) inboxView();
+  else if (view === "home" && store) paint();
+  // Keep going until there is enough waiting to fill the screen.
+  if (r.threads && mailbox.more && mailbox.next < 60 && mailbox.threads.filter(owed).length < 8) readInbox(true);
 }
 async function openThread(id) {
   mailbox.open = id;
@@ -958,14 +967,17 @@ function inboxView() {
   if (Date.now() - mailbox.at > 6e4) readInbox();
   const shown = (mailbox.threads || []).filter((t) => mailbox.all || owed(t));
   const current = (mailbox.threads || []).find((t) => t.id === mailbox.open);
+  let list;
   const tab = (on, label, all) => el("button", { type: "button", class: "item", "aria-pressed": String(on), onclick: () => { mailbox.all = all; inboxView(); } }, el("span", {}, label));
   page([["Inbox"]], el("header", {}, el("h1", {}, icon("envelope-simple"), "Inbox"), button("arrows-clockwise", "Refresh", () => { mailbox.read.clear(); mailbox.at = 0; inboxView(); })),
     mailbox.error ? el("div", { class: "card note", role: "status" }, mailbox.error) : "",
-    el("div", { class: "row tabs" }, tab(!mailbox.all, "Waiting on you" + (mailbox.threads ? " (" + mailbox.threads.filter(owed).length + ")" : ""), false), tab(mailbox.all, "Everything", true)),
+    el("div", { class: "row tabs" }, tab(!mailbox.all, "Waiting on you" + (mailbox.threads ? " (" + mailbox.threads.filter(owed).length + (mailbox.more ? "+" : "") + ")" : ""), false), tab(mailbox.all, "Everything", true)),
     el("div", { class: "inbox" },
-      el("div", { class: "card mails" }, ...(!mailbox.threads ? [el("p", { class: "mute" }, "Reading your inbox…")] : shown.length ? shown.map((t) => el("button", { type: "button", class: "mail" + (t.unread ? " unread" : ""), "aria-pressed": String(t.id === mailbox.open), onclick: () => openThread(t.id) },
-        el("b", {}, nameOf(t.who)), el("time", {}, shortDay(t.at)), el("span", {}, t.subject), el("small", { class: "mute" }, t.snippet))) : [el("p", { class: "mute" }, "Nothing is waiting on you.")])),
+      list = el("div", { class: "card mails" }, ...(!mailbox.threads ? [el("p", { class: "mute" }, "Reading your inbox…")] : shown.length ? shown.map((t) => el("button", { type: "button", class: "mail" + (t.unread ? " unread" : ""), "aria-pressed": String(t.id === mailbox.open), onclick: () => openThread(t.id) },
+        el("b", {}, nameOf(t.who)), el("time", {}, shortDay(t.at)), el("span", {}, t.subject), el("small", { class: "mute" }, t.snippet))) : [el("p", { class: "mute" }, "Nothing is waiting on you.")]), mailbox.more ? el("button", { type: "button", class: "plain", onclick: () => readInbox(true) }, mailbox.loading ? "Loading…" : "Show older") : ""),
       current ? conversation(current) : el("div", { class: "card" }, el("p", { class: "mute" }, "Choose a conversation."))));
+  list.scrollTop = mailbox.scroll;
+  list.addEventListener("scroll", () => { mailbox.scroll = list.scrollTop; if (list.scrollTop + list.clientHeight > list.scrollHeight - 80) readInbox(true); });
 }
 function scriptHome(d) {
   const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
