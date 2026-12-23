@@ -686,8 +686,8 @@ function send_(id, code) {
     c.status = 'approved'; write_('Campaigns', campaigns);
     tidy_(c.review);
   }
-  unsubscribed_();
-  var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, room = cap_() - today_();
+  try { unsubscribed_(); } catch (e) { console.log('Unsubscribe mail not looked at this time: ' + e); }
+  var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, bulk = false, room = cap_() - today_();
   if (Number(c.per)) {
     var since = new Date(Date.now() - 864e5).toISOString();
     room = Math.min(room, Number(c.per) - rows.filter(function (r) { return r.campaign === id && r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length);
@@ -698,10 +698,10 @@ function send_(id, code) {
   if (held.length) write_('Sends', rows);
   waiting = waiting.filter(function (r) { return r.status === 'queued'; });
   while (waiting.length && room > 0 && Date.now() - started < BUDGET) {
-    var batch = waiting.splice(0, Math.min(c.track ? 10 : 50, room)), now = new Date().toISOString(), at = 0;
-    batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); patch_('Sends', rows, batch);
+    var tracked = c.track && !bulk, batch = waiting.splice(0, Math.min(tracked ? 10 : 50, room)), now = new Date().toISOString(), at = 0;
+    batch.forEach(function (r) { r.status = 'sending'; r.at = now; r.mark = ''; if (tracked) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); patch_('Sends', rows, batch);
     try {
-      if (c.track) for (; at < batch.length; at++) {
+      if (tracked) for (; at < batch.length; at++) {
         post_(batch[at].email, c.subject, words_(c, batch[at].mark), { htmlBody: message_html_(c.text, c.sig, batch[at].mark, c.html), name: c.fromName || undefined });
         batch[at].status = 'sent'; sent++; room--;
       } else {
@@ -711,15 +711,18 @@ function send_(id, code) {
     } catch (e) {
       // Google's daily allowance is used up: nothing in hand went. It all waits, and the timer tries again.
       if (/too many times|quota/i.test(String(e.message || e))) {
-        batch.forEach(function (r) { if (r.status === 'sending') { r.status = 'queued'; r.at = ''; } });
+        var unsent = batch.filter(function (r) { return r.status === 'sending'; });
+        unsent.forEach(function (r) { r.status = 'queued'; r.at = ''; r.mark = ''; });
         patch_('Sends', rows, batch);
+        // One message to fifty people takes a small fraction of the actions, so that is tried before waiting.
+        if (!bulk) { bulk = true; waiting = unsent.concat(waiting); continue; }
         campaigns.forEach(function (x) { if (x.id === id) { x.status = 'scheduled'; x.when = new Date(Date.now() + 3 * 36e5).toISOString(); } });
         write_('Campaigns', campaigns);
         try { timer_(true); } catch (x) { console.log('No timer: ' + x); }
         return { error: 'Google\'s daily limit is used up. The rest waits and is tried again by itself.', wait: true };
       }
       // The one in hand may or may not have gone. Those after it certainly did not, and wait.
-      batch.forEach(function (r, i) { if (r.status === 'sending') { r.status = c.track && i > at ? 'queued' : 'unsure'; if (r.status === 'queued') r.at = ''; } });
+      batch.forEach(function (r, i) { if (r.status === 'sending') { r.status = tracked && i > at ? 'queued' : 'unsure'; if (r.status === 'queued') r.at = ''; } });
       patch_('Sends', rows, batch);
       finish_(id, 'approved');
       history_();
@@ -877,6 +880,7 @@ function outbox_() {
     t.total++;
     if (r.status === 'queued') t.queued++;
     if (r.status !== 'sent') return;
+    if (r.mark) t.tracked = (t.tracked || 0) + 1;
     var hour = r.at.slice(0, 13), h = t.hours[hour] || (t.hours[hour] = { at: r.at, sent: 0, opened: 0 });
     t.sent++; h.sent++;
     var kind = result_(r, back, opens).kind;
@@ -887,7 +891,7 @@ function outbox_() {
   return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
     var t = by[c.id] || { total: 0, sent: 0, queued: 0, opened: 0, ooo: 0, replied: 0, bounce: 0, blocked: 0, hours: {} };
     return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, html: c.html, status: c.status, track: !!c.track, per: Number(c.per) || 0,
-      total: t.total, sent: t.sent, queued: t.queued, opened: t.opened, ooo: t.ooo, replied: t.replied, bounced: t.bounce, refused: t.blocked, batches: Object.keys(t.hours).sort().map(function (k) { return t.hours[k]; }) };
+      total: t.total, sent: t.sent, queued: t.queued, opened: t.opened, tracked: t.tracked || 0, ooo: t.ooo, replied: t.replied, bounced: t.bounce, refused: t.blocked, batches: Object.keys(t.hours).sort().map(function (k) { return t.hours[k]; }) };
   }) };
 }
 function recipients_(query) {
