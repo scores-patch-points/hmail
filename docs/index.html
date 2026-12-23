@@ -130,6 +130,7 @@ async function api(path, body) {
   if (out.status !== 401 || path === "state" || path === "login") return out;
   app.replaceChildren();
   view = "home"; checked = false; opened = ""; note = ""; store = null; fetched = 0; localStorage.removeItem("copy");
+  if (typeof Kept !== "undefined") { Kept.drop(server); people.clear(); }
   history.replaceState(null, "", location.pathname);
   load();
   return new Promise(() => {});
@@ -246,7 +247,7 @@ function topbar() {
   return el("nav", { class: "top", "aria-label": "Main" }, el("button", { type: "button", class: "brand", "aria-label": "hmail home", onclick: () => go("home") }, wordmark()),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); Kept.drop(server); people.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -257,9 +258,76 @@ const page = (trail, ...parts) => app.replaceChildren(topbar(), trail.length ? c
 const draft = { fromName: "", subject: "", preview: "", body: "", to: "", blocks: null, lists: new Set() };
 let counted = 0;
 const picked = new Set(), filter = { words: "", list: "" };
-let note = "", checked = false, store = null, fetched = 0;
-// Your script takes seconds to answer, so every screen is drawn from the copy kept here and brought up to date behind it.
-const saved = () => { try { return isScript() && localStorage.getItem("token:" + server) && JSON.parse(localStorage.getItem("copy") || "null"); } catch { return null; } };
+let note = "", checked = false, store = null, fetched = 0, opening = null;
+const people = new Map(); // conversations already fetched, by address
+// ---- kept here: a small binary pharos ----
+// Records are only ever added: what changed, compressed, locked with a key made from yours, each chained to the one
+// before. A record is  iv(12) sealed(n) chain(8) size(4)  and the size at the end lets it be read newest first, so
+// the first thing found for a person is how they stand now and older records are passed over.
+const Pharos = (() => {
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const join = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
+  const sha = async (...parts) => new Uint8Array(await crypto.subtle.digest("SHA-256", join(...parts))).slice(0, 8);
+  const squeeze = async (bytes, way) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new way("gzip"))).arrayBuffer());
+  const keyFrom = async (secret) => crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", enc.encode("hmail-kept\0" + secret)), "AES-GCM", false, ["encrypt", "decrypt"]);
+  const genesis = () => sha(enc.encode("hmail-kept-1"));
+  async function append(log, key, value) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, await squeeze(enc.encode(JSON.stringify(value)), CompressionStream)));
+    const chain = await sha(log.length ? log.slice(-12, -4) : await genesis(), iv, sealed), size = new Uint8Array(4);
+    new DataView(size.buffer).setUint32(0, 24 + sealed.length);
+    return join(log, iv, sealed, chain, size);
+  }
+  async function* backward(log, key) {
+    for (let end = log.length; end > 0;) {
+      const size = end >= 4 ? new DataView(log.buffer, log.byteOffset + end - 4, 4).getUint32(0) : 0, at = end - size;
+      if (size < 24 || at < 0) throw new Error("torn");
+      const iv = log.slice(at, at + 12), sealed = log.slice(at + 12, end - 12), chain = log.slice(end - 12, end - 4);
+      const want = await sha(at ? log.slice(at - 12, at - 4) : await genesis(), iv, sealed);
+      if (want.some((b, i) => b !== chain[i])) throw new Error("broken chain");
+      yield JSON.parse(dec.decode(await squeeze(new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, sealed)), DecompressionStream)));
+      end = at;
+    }
+  }
+  // The backward fold: whatever was said last about a thing is what is true of it.
+  async function fold(log, key) {
+    const rows = new Map(), people = new Map(); let meta = null, records = 0;
+    for await (const r of backward(log, key)) {
+      records++;
+      meta = meta || r.meta || null;
+      for (const [who, row] of Object.entries(r.rows || {})) if (!rows.has(who)) rows.set(who, row);
+      for (const [who, page] of Object.entries(r.people || {})) if (!people.has(who)) people.set(who, page);
+    }
+    for (const [who, row] of rows) if (!row) rows.delete(who);
+    return { meta, rows, people, records };
+  }
+  return { keyFrom, append, backward, fold };
+})();
+// How present someone is: how much you have talked, fading by half every six months, and more if it is your turn.
+const activation = (c, now = Date.now()) => (c.heard ? Math.log2(2 + (c.talks || 0)) * 2 ** (-Math.max(0, now - Date.parse(c.heard)) / (180 * 864e5)) : 0) + (c.waiting ? 1 : 0);
+// The same short mark the script makes of a row, so that only rows that differ are sent.
+const mark = (row) => { let h = 2166136261; const t = JSON.stringify(row); for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+// ---- end of the pharos ----
+// The log itself lives in this browser's database; the script's sheet stays the master.
+const Kept = (() => {
+  let log = new Uint8Array(), key = null, records = 0, turn = Promise.resolve();
+  const db = () => new Promise((ok, no) => { const r = indexedDB.open("hmail", 1); r.onupgradeneeded = () => r.result.createObjectStore("log"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const at = async (mode, act) => { const d = await db(); return new Promise((ok, no) => { const r = act(d.transaction("log", mode).objectStore("log")); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); };
+  async function open(name, secret) {
+    log = new Uint8Array(); records = 0; key = await Pharos.keyFrom(secret);
+    try { log = (await at("readonly", (s) => s.get(name))) || log; const out = await Pharos.fold(log, key); records = out.records; return out; }
+    catch { log = new Uint8Array(); return { meta: null, rows: new Map(), people: new Map(), records: 0 }; }
+  }
+  // One write at a time; after many small records the log is rewritten as one.
+  const add = (name, value) => (turn = turn.then(async () => {
+    if (!key) return;
+    log = await Pharos.append(log, key, value); records++;
+    if (records > 80) { const all = await Pharos.fold(log, key); log = await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), people: Object.fromEntries(all.people) }); records = 1; }
+    await at("readwrite", (s) => s.put(log, name));
+  }).catch(() => {}));
+  const drop = (name) => { key = null; log = new Uint8Array(); records = 0; turn = turn.then(() => at("readwrite", (s) => s.delete(name))).catch(() => {}); return turn; };
+  return { open, add, drop };
+})();
 
 const setup = (sender, name, label, path) => el("p", {},
   el("a", { class: "btn", target: "_blank", rel: "noreferrer", href: "https://myaccount.google.com/" + path + "?authuser=" + encodeURIComponent(sender || "") }, icon(name), label, icon("arrow-square-out")));
@@ -350,11 +418,13 @@ const known = (c) => (c.name && !c.name.includes("@") ? c.name : "");
 // Everything between you and one person: what you sent from here, and what is in the mailbox.
 async function person() {
   const who = opened, back = ["Contacts", () => go("contacts")];
-  page([back, [who]], el("p", { class: "mute" }, "Gathering your mail with " + who + "…"));
-  const d = await api("person?email=" + encodeURIComponent(who));
+  const kept = isScript() ? people.get(who) : null;
+  if (!kept) page([back, [who]], el("p", { class: "mute" }, "Gathering your mail with " + who + "…"));
+  const d = kept ? kept.d : await fetchPerson(who);
   if (view !== "person" || opened !== who) return;
   if (d.error) return page([back, [who]], el("div", { class: "card" }, d.error));
-  const c = d.contact || {}, guessed = !known(c) && guessName(who), name = known(c) || guessed || who, list = el("div", { class: "card thread" }), older = el("div", { class: "row pager" });
+  // Who they are comes from the contacts just read, which may be newer than the mail kept for them.
+  const c = (isScript() && store?.d.contacts.find((x) => x.email === who)) || d.contact || {}, guessed = !known(c) && guessName(who), name = known(c) || guessed || who, list = el("div", { class: "card thread" }), older = el("div", { class: "row pager" });
   const row = (at, from, subject, extra, onclick) => el("button", { type: "button", class: "msg", onclick },
     el("span", { class: "tag" + (from === "You" ? " type" : "") }, from), el("b", {}, subject), el("small", { class: "mute" }, extra), el("time", {}, new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })));
   const letter = (m) => {
@@ -382,7 +452,7 @@ async function person() {
     el("header", {}, el("h1", {}, icon("user"), name), isScript() ? "" : button("paper-plane-tilt", "Write to them", () => { draft.lists = new Set(); draft.to = who; view = "new"; load(); }, "primary")),
     isScript() ? el("div", { class: "row" }, guessed ? el("span", { class: "mute" }, "Name guessed from the address.") : "", button("pencil-simple", guessed || !known(c) ? "Add their name" : "Change name", async () => {
       const typed = prompt("Their name", known(c) || guessed || "");
-      if (typed && typed.trim()) { const r = await api("name", { email: who, name: typed.trim() }); if (r.ok) load(); else alert(r.error); }
+      if (typed && typed.trim()) { const r = await api("name", { email: who, name: typed.trim() }); if (r.ok) { if (isScript()) { const row = store?.d.contacts.find((x) => x.email === who); if (row) row.name = typed.trim(); } load(); } else alert(r.error); }
     }, "plain")) : "",
     el("p", { class: "row mute" }, who, d.state ? el("span", { class: "tag", title: d.why }, d.state) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
       ...(c.lists || "").split("\n").filter((l) => l && l !== "All").map((l) => el("span", { class: "tag" }, l))),
@@ -391,6 +461,7 @@ async function person() {
     list, older,
     el("p", { class: "mute" }, d.total + (d.total === 1 ? " message" : " messages") + " in this mailbox. Mail in other accounts is not shown."));
   show();
+  if (kept && (kept.stamp !== stamp(who) || Date.now() - kept.at > 36e5)) { const fresh = await fetchPerson(who); if (!fresh.error && JSON.stringify(fresh) !== JSON.stringify(kept.d) && view === "person" && opened === who) person(); }
 }
 async function message(s) {
   const m = await api("campaign?id=" + encodeURIComponent(opened));
@@ -438,7 +509,7 @@ function contacts(d, s) {
   const side = el("nav", { class: "side", "aria-label": "Lists" }), main = el("div", { class: "card people" }), bar = el("div", { class: "selbar" }), results = el("div", {});
   const matching = () => {
     const words = filter.words.toLowerCase().split(/\s+/).filter(Boolean);
-    const by = { heard: (c) => String(9e15 - (Date.parse(c.heard) || 0)).padStart(20, "0"), talks: (c) => String(1e9 - (c.talks || 0)).padStart(12, "0") + c.email, email: (c) => c.email, name: (c) => (known(c) || guessName(c.email) || "\uffff") + c.email, org: (c) => orgOf(c) + " " + c.email }[filter.sort || "name"];
+    const by = { heard: (c) => String(9e15 - (Date.parse(c.heard) || 0)).padStart(20, "0"), talks: (c) => String(1e9 - (c.talks || 0)).padStart(12, "0") + c.email, email: (c) => c.email, active: (c) => String(1e9 - Math.round(activation(c) * 1000)).padStart(12, "0") + c.email, name: (c) => (known(c) || guessName(c.email) || "\uffff") + c.email, org: (c) => orgOf(c) + " " + c.email }[filter.sort || "name"];
     return d.contacts.filter((c) => (!filter.list || inList(c, filter.list)) && (!filter.type || (c.type || "No type") === filter.type) && (!filter.health || c.health === filter.health) && (!filter.waiting || c.waiting) && (!filter.org || orgOf(c) === filter.org) &&
       words.every((w) => (c.email + " " + (known(c) || guessName(c.email)) + " " + c.type).toLowerCase().includes(w))).sort((x, y) => by(x).localeCompare(by(y)));
   };
@@ -511,7 +582,7 @@ function contacts(d, s) {
   const search = el("input", { type: "search", placeholder: "Search name, address or organisation", "aria-label": "Search" });
   search.value = filter.words;
   search.addEventListener("input", () => { filter.words = search.value; filter.page = 0; show(); });
-  const sort = el("select", { "aria-label": "Sort" }, ...[["name", "By name"], ["heard", "Last heard from"], ["talks", "Most conversations"], ["email", "By address"], ["org", "By organisation"]].map(([v, t]) => el("option", { value: v }, t)));
+  const sort = el("select", { "aria-label": "Sort" }, ...[["name", "By name"], ["active", "Most active"], ["heard", "Last heard from"], ["talks", "Most conversations"], ["email", "By address"], ["org", "By organisation"]].map(([v, t]) => el("option", { value: v }, t)));
   sort.value = filter.sort || "name";
   sort.addEventListener("change", () => narrow({ sort: sort.value }));
   const box = el("textarea", { rows: "3", placeholder: "Paste addresses, or cells copied from a spreadsheet" });
@@ -729,26 +800,63 @@ function paint() {
   scriptHome(store.d);
 }
 const typing = () => document.activeElement.matches("input, textarea, select");
+// What this browser already holds, read once each time the app opens.
+async function recall() {
+  const kept = await Kept.open(server, localStorage.getItem("token:" + server));
+  localStorage.removeItem("copy"); // the earlier, unlocked copy
+  for (const [who, page] of kept.people) people.set(who, page);
+  if (kept.meta) store = { server, s: kept.meta.s, d: { ...kept.meta.d, contacts: [...kept.rows.values()] } };
+}
+async function refresh() {
+  const have = Object.fromEntries((store?.d.contacts || []).map((c) => [c.email, mark(c)]));
+  const [s, answer] = await Promise.all([api("state"), api("contacts", { have })]);
+  if (s.status === 401 || s.error || answer.error) return { error: s.error || answer.error, status: s.status };
+  const { contacts: changed, gone, status, ...d } = answer;
+  // An older script sends everyone; a newer one says who changed and who is gone.
+  const rows = new Map((gone ? store?.d.contacts || [] : []).map((c) => [c.email, c]));
+  for (const who of gone || []) rows.delete(who);
+  for (const c of changed) rows.set(c.email, c);
+  const next = { server, s, d: { ...d, contacts: [...rows.values()] } };
+  const same = store && JSON.stringify(store) === JSON.stringify(next);
+  store = next;
+  if (!same) Kept.add(server, { meta: { s, d }, rows: Object.fromEntries([...changed.map((c) => [c.email, c]), ...(gone || []).map((who) => [who, null])]) });
+  return { same };
+}
 async function fromScript() {
   if (!localStorage.getItem("token:" + server)) return start();
-  const copy = store || saved();
-  if (copy && copy.server === server) { store = copy; paint(); } else page([], el("p", { class: "mute" }, "Loading your contacts…"));
+  if (!store) await (opening = opening || recall().catch(() => {}));
+  opening = null;
+  if (store && store.server === server) paint(); else page([], el("p", { class: "mute" }, "Loading your contacts…"));
   if (store && Date.now() - fetched < 60000) return;
   fetched = Date.now();
-  let s, d;
-  try { [s, d] = await Promise.all([api("state"), api("contacts")]); } catch { fetched = 0; if (!store) start("Could not reach your script."); return; }
-  if (s.status === 401) return start("Please sign in again.");
-  if (s.error || d.error) { fetched = 0; if (!store) start(s.error || d.error); return; }
-  const same = store && JSON.stringify(store.d) === JSON.stringify(d);
-  store = { server, s, d };
-  try { localStorage.setItem("copy", JSON.stringify(store)); } catch { /* too big to keep: it just loads each time */ }
-  // The person screen reads its own mail; nothing else is redrawn under someone's typing.
-  if (!same && view !== "person" && !typing()) paint();
+  let out;
+  try { out = await refresh(); } catch { fetched = 0; if (!store) start("Could not reach your script."); return; }
+  if (out.status === 401) return start("Please sign in again.");
+  if (out.error) { fetched = 0; if (!store) start(out.error); return; }
+  // The person screen looks after itself; nothing else is redrawn under someone's typing.
+  if (!out.same && view !== "person" && !typing()) paint();
   if (checked) return;
   checked = true;
   const again = () => { fetched = 0; if (view !== "person" && !typing()) load(); };
   api("google", {}).then((r) => r.ok && again()).catch(() => {});
-  (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } again(); })().catch(() => {});
+  (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } again(); await ahead(); })().catch(() => {});
+}
+// Someone's mail is kept once fetched, until there is something new with them.
+const stamp = (who) => { const c = store?.d.contacts.find((x) => x.email === who); return c ? c.heard + "|" + c.talks : ""; };
+async function fetchPerson(who) {
+  const d = await api("person?email=" + encodeURIComponent(who));
+  if (d.error || !isScript()) return d;
+  const kept = { d, stamp: stamp(who), at: Date.now() };
+  people.set(who, kept); Kept.add(server, { people: { [who]: kept } });
+  return d;
+}
+// The fifty most present people are fetched before they are asked for, one at a time.
+async function ahead() {
+  const top = [...(store?.d.contacts || [])].filter((c) => activation(c) > 0).sort((x, y) => activation(y) - activation(x)).slice(0, 50);
+  for (const c of top) {
+    if (!store || !localStorage.getItem("token:" + server)) return;
+    if (people.get(c.email)?.stamp !== stamp(c.email)) await fetchPerson(c.email).catch(() => {});
+  }
 }
 function scriptHome(d) {
   const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
