@@ -37,9 +37,8 @@ const g = {
     search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
     createDraft: (to, subject, body, opts) => opts?.attachments
-      ? { send: () => { records.push({ to, subject, file: opts.attachments[0] }); return { getThread: () => ({ addLabel() {}, markRead() {}, moveToArchive() {} }) }; } }
+      ? { send: () => { records.push({ to, subject, file: opts.attachments[0] }); return { getThread: () => ({ markRead() {}, moveToArchive() {} }) }; } }
       : drafts.push({ to, subject, body }),
-    getUserLabelByName: () => null, createLabel: (name) => name,
     sendEmail: (to, subject, body, opts) => outgoing.push({ to, subject, body, ...opts }),
     getThreadById: (id) => threads.find((t) => t.id === id),
     getMessageById: (id) => threads.flatMap((t) => t.messages).find((m) => m.getId() === id),
