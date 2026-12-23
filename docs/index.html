@@ -526,6 +526,8 @@ const listsOf = (contacts) => {
   return all;
 };
 
+// The lists the app keeps itself; anything else is a list someone made.
+const BUILT_IN = ["All", "Clients", "Active clients", "Marketing", "Unconfirmed", "Bouncy"];
 function contacts(d, s) {
   const lists = listsOf(d.contacts);
   if (filter.list && !lists.has(filter.list)) filter.list = "";
@@ -551,15 +553,12 @@ function contacts(d, s) {
   };
   const item = (label, n, on, onclick) => el("button", { type: "button", class: "item", "aria-pressed": String(on), onclick }, el("span", {}, label), el("small", {}, String(n)));
   const showSide = () => {
-    const types = new Map(), healths = new Map();
-    for (const c of d.contacts) healths.set(c.health, (healths.get(c.health) || 0) + 1);
-    for (const c of d.contacts) types.set(c.type || "No type", (types.get(c.type || "No type") || 0) + 1);
-    side.replaceChildren(
-      el("h3", {}, "Lists"), item("Everyone", d.contacts.length, !filter.list, () => narrow({ list: "" })),
-      ...[...lists].map(([l, m]) => item(l, m.length, filter.list === l, () => narrow({ list: l }))),
-      d.contacts.some((c) => c.waiting) ? item("Waiting on you", d.contacts.filter((c) => c.waiting).length, !!filter.waiting, () => narrow({ waiting: !filter.waiting })) : "",
-      el("h3", {}, "Health"), ...["Confirmed", "Quiet", "Unconfirmed", "Shaky", "Bouncy"].filter((h) => healths.get(h)).map((h) => item(h, healths.get(h), filter.health === h, () => narrow({ health: filter.health === h ? "" : h }))),
-      el("h3", {}, "Type"), ...[...types].sort((x, y) => y[1] - x[1]).map(([t, n]) => item(t, n, filter.type === t, () => narrow({ type: filter.type === t ? "" : t }))));
+    const list = (name, label) => (lists.has(name) ? item(label || name, lists.get(name).length, filter.list === name, () => narrow({ list: name, waiting: false })) : "");
+    const own = [...lists.keys()].filter((l) => !BUILT_IN.includes(l)), waiting = d.contacts.filter((c) => c.waiting).length;
+    side.replaceChildren(item("Everyone", d.contacts.length, !filter.list && !filter.waiting, () => narrow({ list: "", waiting: false })),
+      list("Clients"), list("Marketing", "Marketing to you"),
+      waiting ? item("Waiting on you", waiting, !!filter.waiting, () => narrow({ list: "", waiting: true })) : "",
+      list("Bouncy"), own.length ? el("h3", {}, "Your lists") : "", ...own.map((l) => list(l)));
   };
   const showBar = (found) => {
     if (!picked.size) {
@@ -568,7 +567,7 @@ function contacts(d, s) {
         filter.org ? button("x", filter.org, () => narrow({ org: "" }), "chip") : "",
         filter.list && !isScript() ? button("paper-plane-tilt", "Email " + filter.list, () => email("", [filter.list]), "primary") : "");
     }
-    const which = el("select", { "aria-label": "Add to list" }, el("option", { value: "" }, "Add to list…"), ...[...lists.keys()].map((l) => el("option", { value: l }, l)), el("option", { value: "+" }, "New list…"));
+    const which = el("select", { "aria-label": "Add to list" }, el("option", { value: "" }, "Add to list…"), ...[...lists.keys()].filter((l) => !BUILT_IN.includes(l)).map((l) => el("option", { value: l }, l)), el("option", { value: "+" }, "New list…"));
     const name = el("input", { placeholder: "New list name, then Enter", "aria-label": "New list name", hidden: "" });
     which.addEventListener("change", () => { if (which.value === "+") { name.hidden = false; name.focus(); } else change(which.value, [...picked]); });
     name.addEventListener("keydown", (e) => { if (e.key === "Enter") change(name.value.trim(), [...picked]); });
@@ -590,8 +589,8 @@ function contacts(d, s) {
       el("td", {}, el("button", { type: "button", class: "plain", title: "Show everyone at " + orgOf(c), onclick: () => narrow({ org: orgOf(c) }) }, orgOf(c))),
       el("td", { class: "num" }, shortDay(c.heard) || "-"),
       el("td", { class: "num", title: "Conversations you both wrote in" }, c.talks ? String(c.talks) : "-"),
-      el("td", {}, el("div", { class: "tags" }, c.waiting ? el("span", { class: "tag warn" }, "Waiting on you") : "", c.blocked ? el("span", { class: "tag stop" }, "Do not email") : "", c.health && c.health !== "Unconfirmed" ? el("span", { class: "tag " + (c.health === "Bouncy" ? "stop" : c.health === "Shaky" ? "warn" : c.health === "Confirmed" ? "good" : ""), title: c.why }, c.health) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
-        ...(c.lists || "").split("\n").filter((l) => l && l !== "All" && l !== filter.list).map((l) => el("span", { class: "tag" }, l)))));
+      el("td", {}, el("div", { class: "tags" }, c.waiting ? el("span", { class: "tag warn" }, "Waiting on you") : "", c.blocked ? el("span", { class: "tag stop" }, "Do not email") : "", c.health === "Bouncy" ? el("span", { class: "tag stop", title: c.why }, "Bouncy") : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
+        ...(c.lists || "").split("\n").filter((l) => l && !BUILT_IN.includes(l) && l !== filter.list).map((l) => el("span", { class: "tag" }, l)))));
   };
   const show = () => {
     const found = matching(), size = 50, pages = Math.max(1, Math.ceil(found.length / size));
@@ -910,10 +909,8 @@ function scriptHome(d) {
   page([], el("header", {}, el("h1", {}, icon("house"), "Home")), el("div", { class: "stats" },
     tile("users", "People", d.contacts.length, {}),
     tile("buildings", "Clients", inList("Clients"), { list: "Clients" }),
-    tile("handshake", "Active clients", inList("Active clients"), { list: "Active clients" }),
     tile("clock", "Waiting on you", d.contacts.filter((c) => c.waiting).length, { waiting: true }),
     tile("megaphone", "Marketing to you", inList("Marketing"), { list: "Marketing" }),
-    tile("question", "Unconfirmed", inList("Unconfirmed"), { list: "Unconfirmed" }),
     tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })), sources(store.d));
 }
 async function load() {
