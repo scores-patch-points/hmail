@@ -70,13 +70,13 @@ assert.equal(ask("contacts").contacts.find((c) => c.email === "bob@agency.gov").
 // A signed-out answer clears the screen and goes home; the caller never gets to draw it.
 {
   const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("async function api("), seen = [];
-  const run = new Function("request", "app", "history", "location", "load", "let view = 'person', checked = true, opened = 'x', note = '';" + page.slice(from, page.indexOf("async function request(", from)) + "return { api, view: () => view };");
+  const run = new Function("request", "app", "history", "location", "load", "localStorage", "let view = 'person', checked = true, opened = 'x', note = '';" + page.slice(from, page.indexOf("async function request(", from)) + "return { api, view: () => view };");
   const ui = run(async (path) => (path === "state" ? { status: 401 } : path === "person" ? { status: 401, error: "signed out" } : { status: 200 }),
-    { replaceChildren: () => seen.push("cleared") }, { replaceState: () => seen.push("address") }, { pathname: "/hmail/" }, () => seen.push("load"));
+    { replaceChildren: () => seen.push("cleared") }, { replaceState: () => seen.push("address") }, { pathname: "/hmail/" }, () => seen.push("load"), { removeItem: (k) => seen.push("dropped " + k) });
   assert.equal((await ui.api("state")).status, 401); assert.deepEqual(seen, []);
   let drew = false; ui.api("person").then(() => (drew = true));
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual([seen, ui.view(), drew], [["cleared", "address", "load"], "home", false]);
+  assert.deepEqual([seen, ui.view(), drew], [["cleared", "dropped copy", "address", "load"], "home", false]);
 }
 // The Connect button, and with it the key, is for the owner alone; new keys shut the old ones out.
 for (visitor of ["", "stranger@example.org"]) assert(!g.doGet().html && !g.doGet().s.includes(props.KEY), "no key for " + visitor);
