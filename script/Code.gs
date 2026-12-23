@@ -6,7 +6,8 @@ var SHEETS = {
   Traces: ['email', 'kind', 'at'],
   Threads: ['thread', 'email', 'mine', 'theirs'],
   Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status'],
-  Sends: ['campaign', 'email', 'status', 'at']
+  Sends: ['campaign', 'email', 'status', 'at'],
+  Kept: ['part']
 };
 var BUDGET = 25000; // a request from the website stays short; the next one carries on
 
@@ -50,7 +51,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send', 'keep'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -63,6 +64,8 @@ function route_(name, query, body) {
   if (name === 'contacts') return changes_(contacts_(), body.have);
   if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
   if (name === 'draft') return draft_(body);
+  if (name === 'keep') return keep_(body);
+  if (name === 'kept') return kept_();
   if (name === 'send') return send_(String(body.id || ''), String(body.code || ''));
   if (name === 'outbox') return outbox_();
   if (name === 'inbox') return inbox_(Number(query.from) || 0);
@@ -506,4 +509,19 @@ function outbox_() {
     var mine = rows.filter(function (r) { return r.campaign === c.id; });
     return { id: c.id, at: c.at, subject: c.subject, text: c.text, status: c.status, people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
   }) };
+}
+
+// ---- the backup ----
+// The browser's own copy, sealed there before it is sent. It is stored and handed back as it came.
+function keep_(body) {
+  var sealed = String(body.sealed || '');
+  if (!/^[A-Za-z0-9+\/=]*$/.test(sealed) || sealed.length > 4000000) return { error: 'That backup cannot be kept.' };
+  var parts = [];
+  for (var i = 0; i < sealed.length; i += 45000) parts.push({ part: '|' + sealed.slice(i, i + 45000) });
+  write_('Kept', parts);
+  PropertiesService.getScriptProperties().setProperty('KEPT_AT', new Date().toISOString());
+  return { ok: true };
+}
+function kept_() {
+  return { at: PropertiesService.getScriptProperties().getProperty('KEPT_AT'), sealed: read_('Kept').map(function (r) { return r.part.slice(1); }).join('') };
 }

@@ -158,61 +158,6 @@ async function request(path, body) {
 }
 const link = (href, name, label, cls = "btn") => el("a", { class: cls, href, target: "_blank", rel: "noreferrer" }, icon(name), label);
 
-// Cloudflare's sign-up puzzle: a long chain of SHA-256 hashes, solved here off the main thread.
-function solver() {
-  const K = [], H = [];
-  for (let n = 2; K.length < 64; n++) {
-    let prime = true;
-    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
-    if (!prime) continue;
-    if (H.length < 8) H.push((Math.sqrt(n) % 1) * 4294967296 | 0);
-    K.push((Math.cbrt(n) % 1) * 4294967296 | 0);
-  }
-  const w = new Int32Array(64);
-  // SHA-256 of exactly 32 bytes (8 words), in place.
-  function hash(s) {
-    for (let i = 0; i < 8; i++) w[i] = s[i];
-    w[8] = 0x80000000; for (let i = 9; i < 15; i++) w[i] = 0; w[15] = 256;
-    for (let i = 16; i < 64; i++) {
-      const x = w[i - 15], y = w[i - 2];
-      w[i] = (w[i - 16] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ (x >>> 3)) + w[i - 7] + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ (y >>> 10))) | 0;
-    }
-    let [a, b, c, d, e, f, g, h] = H;
-    for (let i = 0; i < 64; i++) {
-      const t = (h + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
-      const u = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
-      h = g; g = f; f = e; e = (d + t) | 0; d = c; c = b; b = a; a = (t + u) | 0;
-    }
-    [a, b, c, d, e, f, g, h].forEach((v, i) => (s[i] = (H[i] + v) | 0));
-  }
-  onmessage = ({ data: { seed, k, g } }) => {
-    const bytes = Uint8Array.from(atob(seed.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-    if (bytes.length !== 32 || !(k >= 1) || !(g >= 1) || k * g > 64000000) return postMessage({ error: "Cloudflare sent a puzzle this page does not understand." });
-    const view = new DataView(bytes.buffer), state = new Int32Array(8), out = new DataView(new ArrayBuffer(32 * (k + 1)));
-    for (let i = 0; i < 8; i++) state[i] = view.getInt32(i * 4);
-    const keep = (n) => state.forEach((v, i) => out.setInt32(n * 32 + i * 4, v));
-    hash(state); keep(0);
-    for (let s = 1; s <= k; s++) { for (let i = 0; i < g; i++) hash(state); keep(s); if (s % 50 === 0) postMessage({ done: s / k }); }
-    let text = ""; new Uint8Array(out.buffer).forEach((v) => (text += String.fromCharCode(v)));
-    postMessage({ checkpoints: btoa(text) });
-  };
-}
-const solve = (challenge, progress) => new Promise((ok, fail) => {
-  const worker = new Worker(URL.createObjectURL(new Blob(["(" + solver + ")()"], { type: "text/javascript" })));
-  worker.onmessage = ({ data }) => {
-    if (data.done) return progress(data.done);
-    worker.terminate();
-    data.checkpoints ? ok(data.checkpoints) : fail(new Error(data.error));
-  };
-  worker.postMessage(challenge);
-});
-
-const HELPER = window.HELPER || "https://hmail-setup.fragrant-deposit.workers.dev"; // the setup helper's address, filled in when it is published
-const PIPE = window.PIPE || "wss://pipe.hyphae.social/";
-const helper = async (path, body) => (await fetch(HELPER + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) })).json();
-
-// The website's one sign-in is Google's own. The script's page knows whose it is and sends you back connected;
-// this browser remembers the address, so after the first time it is a single button.
 const SCRIPT = /^https:\/\/script\.google\.com\/.+\/exec$/;
 function start(message) {
   clearTimeout(timer);
@@ -229,15 +174,6 @@ function start(message) {
     }, "primary")), status));
 }
 
-function claimStep(made) {
-  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "Your mailer is ready")),
-    el("div", { class: "card" }, el("h2", {}, "1. Keep it (within 1 hour)"),
-      el("p", {}, "Sign up for Cloudflare with your Gmail, or sign in, and press Claim. Otherwise it is deleted."),
-      link(made.claim, "hand-pointing", "Claim my mailer", "btn primary")),
-    el("div", { class: "card" }, el("h2", {}, "2. Get an app password"),
-      el("p", { class: "row" }, link("https://myaccount.google.com/signinoptions/two-step-verification", "shield-check", "Turn on 2-Step Verification"), link("https://myaccount.google.com/apppasswords", "key", "Create app password"))),
-    el("div", { class: "card" }, el("h2", {}, "3. Sign in"), el("p", { class: "mute" }, "Your mailer's address: " + server), button("arrow-right", "I claimed it, sign in", () => start(), "primary")));
-}
 
 let view = "home", timer, sender = "";
 // Every screen has an address, so Back, Forward and reload land where you were.
@@ -301,17 +237,18 @@ const Pharos = (() => {
   }
   // The backward fold: whatever was said last about a thing is what is true of it.
   async function fold(log, key) {
-    const rows = new Map(), people = new Map(), letters = new Map(); let meta = null, inbox = null, records = 0;
+    const rows = new Map(), people = new Map(), letters = new Map(); let meta = null, inbox = null, accounts = null, records = 0;
     for await (const r of backward(log, key)) {
       records++;
       meta = meta || r.meta || null;
       inbox = inbox || r.inbox || null;
+      accounts = accounts || r.accounts || null;
       for (const [id, letter] of Object.entries(r.letters || {})) if (!letters.has(id)) letters.set(id, letter);
       for (const [who, row] of Object.entries(r.rows || {})) if (!rows.has(who)) rows.set(who, row);
       for (const [who, page] of Object.entries(r.people || {})) if (!people.has(who)) people.set(who, page);
     }
     for (const [who, row] of rows) if (!row) rows.delete(who);
-    return { meta, rows, people, inbox, letters, records };
+    return { meta, rows, people, inbox, accounts, letters, records };
   }
   return { keyFrom, append, backward, fold };
 })();
@@ -360,8 +297,17 @@ const Kept = (() => {
     if (records > 80) { const all = await Pharos.fold(log, key); log = await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), people: Object.fromEntries(all.people), inbox: all.inbox, letters: Object.fromEntries([...all.letters].slice(0, 40)) }); records = 1; }
     await at("readwrite", (s) => s.put(log, name));
   }).catch(() => {}));
+  // The backup is the same log, made fresh from what is true now, without message bodies.
+  const b64 = (bytes) => { let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
+  const snapshot = async (accounts) => { await turn; if (!key || !log.length) return ""; const all = await Pharos.fold(log, key); return b64(await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), inbox: all.inbox, accounts })); };
+  // Another device's copy is taken in only where this one holds nothing.
+  const restore = async (name, sealed) => {
+    const bytes = Uint8Array.from(atob(sealed), (c) => c.charCodeAt(0)), all = await Pharos.fold(bytes, key);
+    log = bytes; records = 1; await at("readwrite", (s) => s.put(log, name));
+    return all;
+  };
   const drop = (name) => { key = null; log = new Uint8Array(); records = 0; turn = turn.then(() => at("readwrite", (s) => s.delete(name))).catch(() => {}); return turn; };
-  return { open, add, drop };
+  return { open, add, drop, snapshot, restore };
 })();
 
 const setup = (sender, name, label, path) => el("p", {},
@@ -864,7 +810,13 @@ function paint() {
 const typing = () => document.activeElement.matches("input, textarea, select");
 // What this browser already holds, read once each time the app opens.
 async function recall() {
-  const kept = await Kept.open(server, localStorage.getItem("token:" + server));
+  let kept = await Kept.open(server, localStorage.getItem("token:" + server));
+  // A device that has never been here starts from the backup in your own Google account.
+  if (!kept.meta) {
+    const back = await api("kept").catch(() => null);
+    if (back?.sealed) kept = await Kept.restore(server, back.sealed).then((all) => ({ ...all, people: all.people, letters: all.letters })).catch(() => kept);
+    if (kept.accounts && !localStorage.getItem("accounts")) localStorage.setItem("accounts", JSON.stringify(kept.accounts));
+  }
   localStorage.removeItem("copy"); // the earlier, unlocked copy
   for (const [who, page] of kept.people) people.set(who, page);
   for (const [id, letter] of kept.letters) mailbox.read.set(id, letter);
@@ -906,7 +858,17 @@ async function fromScript() {
   (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } again(); })().catch(() => {});
   ahead().catch(() => {});
   readInbox();
+  setTimeout(backup, 20000);
 }
+let backedUp = "";
+async function backup() {
+  if (!isScript() || !localStorage.getItem("token:" + server)) return;
+  const what = JSON.stringify([store?.d.contacts.map(mark), mailbox.threads?.map((t) => t.id + t.at), extras()]);
+  if (what === backedUp) return;
+  const sealed = await Kept.snapshot(extras()).catch(() => "");
+  if (sealed && (await api("keep", { sealed }).catch(() => ({}))).ok) backedUp = what;
+}
+addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") backup(); });
 // Someone's mail is kept once fetched, until there is something new with them.
 const stamp = (who) => { const c = store?.d.contacts.find((x) => x.email === who); return c ? c.heard + "|" + c.talks : ""; };
 async function fetchPerson(who) {

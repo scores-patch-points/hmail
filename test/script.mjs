@@ -165,4 +165,11 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.deepEqual(split(Array.from({ length: 16 }, (_, i) => i), [1500, 100]).map((x) => x.length), [15, 1]);
   assert.deepEqual(split([1, 2, 3, 4], [100, 100]).map((x) => x.length), [2, 2]);
 }
+// The backup comes back exactly as it was sent.
+{
+  const sealed = "QUJD".repeat(30000);
+  assert.equal(ask("keep", { sealed }).ok, true);
+  assert.equal(ask("kept").sealed, sealed);
+  assert.match(ask("keep", { sealed: "=HYPERLINK(1)" }).error, /cannot/);
+}
 console.log("script tests passed");

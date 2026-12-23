@@ -1,17 +1,14 @@
 # hmail
 
-Send one email to many people from your own Gmail or Workspace account, in batches, with opens and clicks tracked.
+Read your inbox, keep your contacts and send to a list, from your own Gmail or Workspace accounts.
 
-`docs/index.html` is the whole website. It makes each visitor their own mailer in their own Cloudflare account.
+`docs/index.html` is the whole website. The data stays in your Google account: each account runs its own copy of a
+small Google Apps Script, and the website talks only to that.
 
 ## The code
 
-- `docs/index.html` - the website, and the mailer's own screens.
-- `app/` - the mailer: sends in batches over Gmail SMTP, tracks opens and clicks. `sheet.gs` optionally copies records to a Google Sheet.
-- `helper/` - remembers which mailer belongs to which email, so sign-in needs no address.
-- `docs/make.mjs` - makes a temporary Cloudflare account and installs the mailer in it, from the visitor's browser.
-- `pipe/` - the small server that carries that browser's sealed connection to Cloudflare. `docs/vendor/` is libcurl.js.
-- `build.py` - rebuilds `app/page.mjs` and `docs/bundle.mjs` after you edit the page or the mailer.
-- `npm test` - runs against stand-ins; sends nothing and contacts no one. Needs Node 24 and Python 3.
-
-Signing in on the website finds your mailer by email. The helper keeps that list (email hashed), and only the holder of the email's app password can set an entry.
+- `docs/index.html` - the website.
+- `script/` - the Google Script: inbox, contacts, sending by BCC with a review code, and the encrypted backup.
+- `prentice/` - the steps an agent takes to set the script up, and the ones it leaves to you.
+- `app/health.mjs` - which addresses bounce or go quiet; `build.py` copies it into the script.
+- `npm test` - runs against stand-ins; sends nothing and contacts no one.
