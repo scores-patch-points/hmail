@@ -38,7 +38,7 @@ const g = {
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
   ContentService: { MimeType: {}, createTextOutput: (s) => ({ s, setMimeType() { return this; } }) },
   GmailApp: {
-    search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
+    search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") && !q.startsWith("in:anywhere") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
     getDrafts: () => [...kept], getDraft: (id) => kept.find((d) => d.getId() === id),
     createDraft: (to, subject, body, opts) => subject.endsWith("hmail settings") ? settingsDraft(subject, opts.attachments[0])
@@ -326,3 +326,25 @@ console.log("rich message test passed");
   assert(!ask("state").never.includes("@nope.example"));
 }
 console.log("do-not-email test passed");
+// What comes back is told apart: a bounce takes the address off the list, an auto-reply is not an open.
+{
+  const made = ask("draft", { subject: "Winter news", text: "Hi", emails: ["dead@t.org", "away@t.org", "keen@t.org", "quiet@t.org"], approved: true, track: true });
+  ask("import", { text: "Email,Name,Type,Lists\ndead@t.org,,Client,Clients" });
+  ask("send", { id: made.id });
+  const later = new Date(Date.now() + 60000).toISOString(), before = threads.length;
+  const back = (from, subject, extra = {}) => threads.push({ id: "b" + threads.length, messages: [{ ...msg("b" + threads.length, from, ME, later, extra), getSubject: () => subject }] });
+  back("mailer-daemon@googlemail.com", "Delivery Status Notification", { raw: "Final-Recipient: rfc822; dead@t.org\r\nStatus: 5.1.1\r\n" });
+  back("away@t.org", "Automatic reply: Winter news", { "Auto-Submitted": "auto-replied" });
+  back("Keen <keen@t.org>", "Re: Winter news");
+  const had = triggers.length;
+  assert.equal(ask("watch", {}).ok, true);
+  assert.equal(triggers.length, had + 1);
+  const c = ask("outbox").campaigns.find((x) => x.id === made.id);
+  assert.deepEqual([c.sent, c.bounced, c.ooo, c.replied, c.opened], [4, 1, 1, 1, 0]);
+  assert.deepEqual(ask("recipients?id=" + made.id + "&from=0&show=ooo&q=").rows.map((x) => x.email), ["away@t.org"]);
+  const dead = ask("contacts").contacts.find((x) => x.email === "dead@t.org");
+  assert(dead.lists.includes("Bouncy") && !dead.lists.split("\n").includes("Clients"), "off the list");
+  assert.match(ask("draft", { subject: "Again", text: "Hi", emails: ["dead@t.org"], approved: true }).error, /Nobody/);
+  threads.splice(before);
+}
+console.log("came-back test passed");
