@@ -895,7 +895,8 @@ function recipients_(query) {
 function watch() { locked_(watch_); }
 function keepWatching_() {
   try {
-    if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'watch'; })) ScriptApp.newTrigger('watch').timeBased().everyMinutes(15).create();
+    ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'watch') ScriptApp.deleteTrigger(t); });
+    ScriptApp.newTrigger('watch').timeBased().everyMinutes(15).create();
   } catch (e) { console.log('No timer for replies: ' + e); }
 }
 function automatic_(m) {
@@ -944,6 +945,30 @@ function watch_() {
     sort_(traces, talk);
   }
   p.setProperty('WATCHED', String(started));
+  clear_(about);
+}
+// Failures and automatic replies are noted above, so they need not sit in the inbox. Each is archived under a label:
+// nothing is deleted, and a conversation a person has written in stays where it is.
+var CLEARED = 'hmail/bounces and auto-replies';
+function clear_(about) {
+  var me = me_(), away = [], seen = {};
+  var noise = function (m) {
+    var from = addresses_(m.getFrom()).pop() || '';
+    return from === me || /^(mailer-daemon|postmaster)@/.test(from) || automatic_(m);
+  };
+  ['{from:mailer-daemon from:postmaster}', '-from:me {' + about.join(' ') + '}'].forEach(function (q) {
+    var threads = GmailApp.search('in:inbox newer_than:14d ' + q, 0, 200);
+    (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages, i) {
+      var id = threads[i].getId();
+      if (!seen[id] && messages.every(noise)) { seen[id] = true; away.push(threads[i]); }
+    });
+  });
+  if (!away.length) return;
+  var label = GmailApp.getUserLabelByName(CLEARED) || GmailApp.createLabel(CLEARED);
+  for (var at = 0; at < away.length; at += 100) {
+    label.addToThreads(away.slice(at, at + 100));
+    GmailApp.moveThreadsToArchive(away.slice(at, at + 100));
+  }
 }
 // For each address, when something last came back and of what sort.
 function back_() {

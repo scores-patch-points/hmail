@@ -22,6 +22,7 @@ const threads = [
 ].map((t) => ({ ...t, getId: () => t.id, getMessages: () => t.messages, isUnread: () => false, moveToArchive: () => archived.push(t.id) }));
 let searches = [], visitor = "", archived = [];
 const kept = [], trashed = [], triggers = [];
+const cleared = [];
 function settingsDraft(subject, file) {
   const id = "d" + (kept.length + 1), d = { file, writes: 1, getId: () => id, getMessage: () => ({ getSubject: () => subject, getAttachments: () => [{ getDataAsString: () => d.file.data }] }), update: (to, s, body, opts) => { d.file = opts.attachments[0]; d.writes++; return d; } };
   kept.push(d); return d;
@@ -40,6 +41,7 @@ const g = {
   GmailApp: {
     search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") && !q.startsWith("in:anywhere") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
+    getUserLabelByName: () => null, createLabel: () => ({ addToThreads() {} }), moveThreadsToArchive: (list) => cleared.push(...list.map((t) => t.getId())),
     getDrafts: () => [...kept], getDraft: (id) => kept.find((d) => d.getId() === id),
     createDraft: (to, subject, body, opts) => subject.endsWith("hmail settings") ? settingsDraft(subject, opts.attachments[0])
             : /^\[Review\]/.test(subject) ? (drafts.push({ to, subject, body, ...opts }), { send: () => ({ getId: () => "r" + drafts.length, getThread: () => ({ moveToInbox() {} }), markUnread() {} }) })
@@ -332,7 +334,7 @@ console.log("do-not-email test passed");
   ask("import", { text: "Email,Name,Type,Lists\ndead@t.org,,Client,Clients" });
   ask("send", { id: made.id });
   const later = new Date(Date.now() + 60000).toISOString(), before = threads.length;
-  const back = (from, subject, extra = {}) => threads.push({ id: "b" + threads.length, messages: [{ ...msg("b" + threads.length, from, ME, later, extra), getSubject: () => subject }] });
+  const back = (from, subject, extra = {}) => threads.push({ id: "b" + threads.length, getId() { return this.id; }, messages: [{ ...msg("b" + threads.length, from, ME, later, extra), getSubject: () => subject }] });
   back("mailer-daemon@googlemail.com", "Delivery Status Notification", { raw: "Final-Recipient: rfc822; dead@t.org\r\nStatus: 5.1.1\r\n" });
   back("away@t.org", "Automatic reply: Winter news", { "Auto-Submitted": "auto-replied" });
   back("Keen <keen@t.org>", "Re: Winter news");
@@ -345,6 +347,7 @@ console.log("do-not-email test passed");
   const dead = ask("contacts").contacts.find((x) => x.email === "dead@t.org");
   assert(dead.lists.includes("Bouncy") && !dead.lists.split("\n").includes("Clients"), "off the list");
   assert.match(ask("draft", { subject: "Again", text: "Hi", emails: ["dead@t.org"], approved: true }).error, /Nobody/);
+  assert.deepEqual(cleared.filter((id) => id.startsWith("b")).sort(), ["b" + before, "b" + (before + 1)].sort(), "the bounce and the auto-reply, not the person");
   threads.splice(before);
 }
 console.log("came-back test passed");
