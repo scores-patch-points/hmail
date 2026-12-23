@@ -5,7 +5,7 @@ var SHEETS = {
   Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
   Traces: ['email', 'kind', 'at'],
   Threads: ['thread', 'email', 'mine', 'theirs'],
-  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per'],
+  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per', 'sig'],
   Sends: ['campaign', 'email', 'status', 'at', 'mark'],
   Opens: ['mark', 'at'],
   Kept: ['part']
@@ -486,8 +486,8 @@ function stopped_() {
 function draft_(body) {
   var subject = String(body.subject || '').trim().slice(0, 200), text = String(body.text || '').slice(0, 30000), fromName = String(body.fromName || '').replace(/[\r\n<>]/g, '').slice(0, 80);
   if (!subject || !text.trim()) return { error: 'Give a subject and a message.' };
-  var signature = profile_().signature;
-  if (signature) text = text + '\n\n' + signature;
+  // There is one signature, kept apart from the words and added once as each message goes.
+  var signature = profile_().signature || '';
   // The address opens are reported to: the public form of this web app's own address.
   var here = (String(body.home || '').match(/^https:\/\/script\.google\.com\/(?:a\/macros\/[\w.-]+|macros)\/s\/([\w-]+)\/exec$/) || [])[1];
   if (here) PropertiesService.getScriptProperties().setProperty('HOME', 'https://script.google.com/macros/s/' + here + '/exec');
@@ -498,20 +498,42 @@ function draft_(body) {
   (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !seen[e]) { seen[e] = true; to.push(e); } });
   if (!to.length) return { error: 'Nobody on that list can be written to.' };
   var id = Utilities.getUuid(), code = body.approved ? '' : String(100000 + Math.floor(Math.random() * 900000)), at = new Date().toISOString();
-  if (code) GmailApp.createDraft(me_(), '[Review] ' + subject, 'NOT SENT YET. This goes to ' + to.length + ' people after you type the code ' + code + ' into hmail.\n\n----------\n\n' + text + footer_());
-  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved', track: track, per: per || '' });
+  if (code) GmailApp.createDraft(me_(), '[Review] ' + subject, 'NOT SENT YET. This goes to ' + to.length + ' people after you type the code ' + code + ' into hmail.\n\n----------\n\n' + text + (signature ? '\n\n' + sigText_(signature) : '') + footer_());
+  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved', track: track, per: per || '', sig: signature });
   write_('Campaigns', campaigns);
   write_('Sends', read_('Sends').concat(to.map(function (e) { return { campaign: id, email: e, status: 'queued', at: '' }; })));
   return { ok: true, id: id, count: to.length, skipped: (body.emails || []).length - to.length };
 }
 // Words may carry links as [name](https://address). Lines starting with * or - are shown as bullets.
 var LINK = /\[\s*([^\]\n]+?)\s*\]\((https?:\/\/[^\s)"<>]+)\)/g;
-function plain_(text) { return String(text).replace(LINK, '$1 ($2)').replace(/^[ \t]*[*-][ \t]+/gm, '\u2022 '); }
-function html_(text, mark) {
-  var safe = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-    .replace(LINK, '<a href="$2">$1</a>').replace(/^[ \t]*[*-][ \t]+/gm, '\u2022 ').replace(/\r?\n/g, '<br>');
-  return '<div dir="ltr">' + safe + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
+var BOLD = /\*\*(\*?)([^*\n]+?)\1\*\*/g;
+function plain_(text) { return String(text).replace(LINK, '$1 ($2)').replace(BOLD, '$2').replace(/^[ \t]*[*-][ \t]+/gm, '\u2022 '); }
+function markup_(text) {
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    .replace(LINK, '<a href="$2">$1</a>').replace(BOLD, function (all, slant, words) { return slant ? '<b><i>' + words + '</i></b>' : '<b>' + words + '</b>'; })
+    .replace(/^[ \t]*[*-][ \t]+/gm, '\u2022 ').replace(/\r?\n/g, '<br>');
 }
+// A signature is either plain words or a formatted block pasted from Gmail.
+function formatted_(sig) { return /^\s*</.test(sig); }
+function sigText_(sig) {
+  if (!formatted_(sig)) return sig;
+  return sig.replace(/<a [^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)').replace(/<br\s*\/?>|<\/(div|p|tr|li)>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+}
+// Anything that could run is taken out, and Comic Sans becomes Georgia.
+function sigClean_(sig) {
+  var s = String(sig || '').trim();
+  if (!formatted_(s)) return s.slice(0, 1000);
+  s = s.replace(/<(script|style|iframe|object|embed|form|svg)\b[\s\S]*?<\/\1>/gi, '').replace(/<\/?(script|style|iframe|object|embed|link|meta|base|form|input|button|svg)\b[^>]*>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '').replace(/(href|src)\s*=\s*("|')\s*(javascript|data|vbscript):[^"']*\2/gi, '')
+    .replace(/(&quot;|'|")?comic sans( ms)?\1/gi, 'georgia');
+  return s.slice(0, 8500);
+}
+function message_html_(text, sig, mark) {
+  var signed = !sig ? '' : '<br><br>' + (formatted_(sig) ? sig : markup_(sig));
+  return '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">' + markup_(text) + signed + '<br>' + markup_(footer_()) + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
+}
+function words_(c) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '') + footer_()); }
 // Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.
 // A row is marked before its mail goes, so a failed run cannot send it twice.
 function send_(id, code) {
@@ -536,10 +558,10 @@ function send_(id, code) {
     batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); write_('Sends', rows);
     try {
       if (c.track) for (; at < batch.length; at++) {
-        post_(batch[at].email, c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), batch[at].mark), name: c.fromName || undefined });
+        post_(batch[at].email, c.subject, words_(c), { htmlBody: message_html_(c.text, c.sig, batch[at].mark), name: c.fromName || undefined });
         batch[at].status = 'sent'; sent++; room--;
       } else {
-        post_(me_(), c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), ''), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
+        post_(me_(), c.subject, words_(c), { htmlBody: message_html_(c.text, c.sig, ''), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
         batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
       }
     } catch (e) {
@@ -668,7 +690,8 @@ function profile_() {
 }
 function setProfile_(body) {
   var line = function (x) { return String(x || '').replace(/[\r\n<>]/g, '').trim().slice(0, 80); };
-  var next = { account: line(body.account), fromName: line(body.fromName), signature: String(body.signature || '').trim().slice(0, 1000) };
+  var next = { account: line(body.account), fromName: line(body.fromName), signature: sigClean_(body.signature) };
+  if (JSON.stringify(next).length > 9000) return { error: 'That signature is too long to keep. Paste a shorter one.' };
   if (JSON.stringify(next) !== JSON.stringify(profile_())) {
     keepSettings_(next, saved_());
     PropertiesService.getScriptProperties().setProperty('PROFILE', JSON.stringify(next));

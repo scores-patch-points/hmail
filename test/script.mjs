@@ -251,3 +251,17 @@ console.log("tracking tests passed");
 // The page's own script has to compile: one missing bracket leaves a blank screen.
 for (const [, code] of fs.readFileSync(here("docs/index.html"), "utf8").matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new Function("return async () => {" + code.replace(/^\s*(import|export)\b.*$/gm, "") + "}");
 console.log("page compiles");
+// One signature: added once, formatted, after the words; Comic Sans and anything that could run are gone.
+{
+  const sig = '<div><font face="comic sans ms, sans-serif">Sam Driver</font><img src="https://x.test/logo.png" onerror="x()"><script>x()</script><a href="https://x.test/form">Book</a></div>';
+  const saved = ask("profile", { account: "Rides Co", fromName: "Rides", signature: sig }).profile.signature;
+  assert(!/comic|onerror|<script/i.test(saved) && saved.includes('face="georgia, sans-serif"'), saved);
+  const before = outgoing.length;
+  const made = ask("draft", { subject: "Signed", text: "**Hello** and ***joy***", emails: ["s@t.org"], approved: true });
+  assert.equal(ask("send", { id: made.id }).sent, 1);
+  const m = outgoing[before];
+  assert.equal(m.htmlBody.split("Sam Driver").length, 2); assert.equal(m.body.split("Sam Driver").length, 2);
+  assert.match(m.htmlBody, /<b>Hello<\/b> and <b><i>joy<\/i><\/b><br><br><div><font/);
+  assert.match(m.body, /^Hello and joy\n\nSam Driver/); assert.match(m.body, /Book \(https:\/\/x\.test\/form\)/);
+}
+console.log("signature test passed");

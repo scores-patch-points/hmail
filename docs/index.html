@@ -1035,7 +1035,17 @@ const prioritised = (people) => people.map((c) => [c, rank(c), activation(c)]).s
 const audience = () => prioritised(seen().contacts.filter((c) => !c.blocked && c.type !== "Marketing" && (c.lists || "").split("\n").includes(letter.list)));
 const recipients = () => (letter.test.trim() ? [letter.test.trim().toLowerCase()] : audience().map((c) => c.email));
 // [name](https://address) becomes a link, as it will in the sent message.
-const linked = (text) => text.split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)"<>]+\))/).map((part) => { const m = part.match(/^\[\s*(.+?)\s*\]\((.+)\)$/); return m ? el("a", { href: m[2], target: "_blank", rel: "noopener" }, m[1]) : part.replace(/^[ \t]*[*-][ \t]+/gm, "\u2022 "); });
+const linked = (text) => text.split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)"<>]+\)|\*\*\*?[^*\n]+?\*?\*\*)/).map((part) => {
+  const m = part.match(/^\[\s*(.+?)\s*\]\((.+)\)$/), b = part.match(/^\*\*(\*?)([^*\n]+?)\1\*\*$/);
+  if (m) return el("a", { href: m[2], target: "_blank", rel: "noopener" }, m[1]);
+  return b ? el(b[1] ? "i" : "span", { style: "font-weight:700" }, b[2]) : part.replace(/^[ \t]*[*-][ \t]+/gm, "\u2022 ");
+});
+// The one signature, as it will look: formatted if it was pasted that way.
+const signed = () => {
+  const sig = (profile().signature || "").trim(), box = el("div", { style: "margin-top:14px" });
+  if (sig.startsWith("<")) box.innerHTML = clean(sig); else box.textContent = sig;
+  return sig ? box : "";
+};
 // Fifty of each day's limit are left for your ordinary mail unless you say otherwise.
 const perDay = () => Math.max(1, Math.floor(Number(letter.per)) || Math.max(50, ...[...letter.rooms.values()].map((r) => (r.room || 0) - 50)));
 function writeView() {
@@ -1044,7 +1054,7 @@ function writeView() {
   const lists = [...listsOf(seen().contacts)].filter(([l]) => !["All", "Marketing", "Bouncy", "Unconfirmed"].includes(l));
   const chosen = () => accounts().filter((a) => !letter.off.has(a.server) && !letter.rooms.get(a.server)?.broken);
   const preview = el("div", { class: "card preview-text" });
-  const draw = () => preview.replaceChildren(el("b", {}, letter.subject || "Subject"), el("div", {}, ...linked((letter.text || "Your message") + (profile().signature ? "\n\n" + profile().signature : ""))), el("small", { class: "mute" }, "-- A line saying how to unsubscribe is added at the end."));
+  const draw = () => preview.replaceChildren(el("b", {}, letter.subject || "Subject"), el("div", {}, ...linked(letter.text || "Your message")), signed(), el("small", { class: "mute" }, "-- A line saying how to unsubscribe is added at the end."));
   const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = letter[key]; n.addEventListener("input", () => { letter[key] = n.value; letter.held = null; draw(); }); return n; };
   const which = el("select", { "aria-label": "List" }, ...lists.map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
   which.value = letter.list; which.addEventListener("change", () => { letter.list = which.value; letter.held = null; writeView(); });
@@ -1336,6 +1346,12 @@ function profileView() {
   const held = { account: accountName(), fromName: profile().fromName || "", signature: profile().signature || "" };
   const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = held[key]; n.addEventListener("input", () => { held[key] = n.value; }); return n; };
   const said = el("p", { class: "mute", role: "status" });
+  // One signature. Pasting keeps the look of a Gmail signature, pictures and links included.
+  const sign = el("div", { class: "paper", contenteditable: "true", role: "textbox", "aria-label": "Signature", "data-empty": "Type your signature, or copy it from Gmail and paste it here", style: "border:1px solid var(--line);border-radius:10px;min-height:120px;margin-bottom:14px" });
+  if (held.signature.startsWith("<")) sign.innerHTML = clean(held.signature); else { sign.textContent = held.signature; sign.style.whiteSpace = "pre-wrap"; }
+  const read = () => { held.signature = !sign.textContent.trim() && !sign.querySelector("img") ? "" : sign.querySelector("*") ? "<div>" + clean(sign.innerHTML) + "</div>" : sign.textContent; };
+  sign.addEventListener("input", read);
+  sign.addEventListener("paste", (e) => { const html = e.clipboardData.getData("text/html"); if (!html) return; e.preventDefault(); sign.style.whiteSpace = ""; document.execCommand("insertHTML", false, clean(html)); read(); });
   const save = button("check", "Save", async () => {
     save.disabled = true; said.textContent = "Saving…";
     const r = await api("profile", held).catch(() => ({ error: "Could not reach your script." }));
@@ -1346,7 +1362,7 @@ function profileView() {
   page([["Profile"]], el("header", {}, el("h1", {}, icon("user-circle"), "Profile")),
     el("div", { class: "card" }, el("label", {}, "Account name", field("account", "input", { maxlength: "80" })),
       el("label", {}, "From name on what you send", field("fromName", "input", { maxlength: "80", placeholder: "Your name or business" })),
-      el("label", {}, "Signature", field("signature", "textarea", { rows: "5", maxlength: "1000", placeholder: "Added to the end of each campaign" })),
+      el("h3", {}, "Signature"), sign,
       el("div", { class: "row" }, save), said,
       el("p", { class: "mute" }, "Signed in as " + store.s.sender + ". Your settings are also kept in one draft in your Gmail marked DO NOT DELETE.")),
     accountsCard(), hyphaeCard());
