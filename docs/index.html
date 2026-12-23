@@ -926,7 +926,7 @@ function paint() {
   if (view === "profile") return profileView();
   scriptHome(seen());
 }
-const typing = () => document.activeElement.matches("input, textarea, select");
+const typing = () => document.activeElement.matches("input, textarea, select, [contenteditable=true]");
 // What this browser already holds, read once each time the app opens.
 async function recall() {
   let kept = await Kept.open(server, localStorage.getItem("token:" + server));
@@ -1342,14 +1342,16 @@ function accountsCard() {
         el("li", {}, "Open the Web app address Google shows you, then press Continue to hmail. The account appears above.")),
       el("p", { class: "mute" }, "Anyone can reach that address, but it answers only to the key made for you on your first visit. An added account can send, including a share of one campaign. Its mail is not shown in the inbox on Home.")));
 }
+// What has been typed on Profile and not yet saved. The screen may be redrawn under it.
+let unsaved = null;
 function profileView() {
-  const held = { account: accountName(), fromName: profile().fromName || "", signature: profile().signature || "" };
-  const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = held[key]; n.addEventListener("input", () => { held[key] = n.value; }); return n; };
+  const held = unsaved || { account: accountName(), fromName: profile().fromName || "", signature: profile().signature || "" };
+  const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = held[key]; n.addEventListener("input", () => { held[key] = n.value; unsaved = held; }); return n; };
   const said = el("p", { class: "mute", role: "status" });
   // One signature. Pasting keeps the look of a Gmail signature, pictures and links included.
   const sign = el("div", { class: "paper", contenteditable: "true", role: "textbox", "aria-label": "Signature", "data-empty": "Type your signature, or copy it from Gmail and paste it here", style: "border:1px solid var(--line);border-radius:10px;min-height:120px;margin-bottom:14px" });
   if (held.signature.startsWith("<")) sign.innerHTML = clean(held.signature); else { sign.textContent = held.signature; sign.style.whiteSpace = "pre-wrap"; }
-  const read = () => { held.signature = !sign.textContent.trim() && !sign.querySelector("img") ? "" : sign.querySelector("*") ? "<div>" + clean(sign.innerHTML) + "</div>" : sign.textContent; };
+  const read = () => { held.signature = !sign.textContent.trim() && !sign.querySelector("img") ? "" : sign.querySelector("*") ? "<div>" + clean(sign.innerHTML) + "</div>" : sign.textContent; unsaved = held; };
   sign.addEventListener("input", read);
   sign.addEventListener("paste", (e) => { const html = e.clipboardData.getData("text/html"); if (!html) return; e.preventDefault(); sign.style.whiteSpace = ""; document.execCommand("insertHTML", false, clean(html)); read(); });
   const save = button("check", "Save", async () => {
@@ -1357,7 +1359,7 @@ function profileView() {
     const r = await api("profile", held).catch(() => ({ error: "Could not reach your script." }));
     save.disabled = false;
     if (r.error) return (said.textContent = r.error);
-    store.s.profile = r.profile; letter.fromName = r.profile.fromName; fetched = 0; said.textContent = "Saved.";
+    unsaved = null; store.s.profile = r.profile; letter.fromName = r.profile.fromName; fetched = 0; said.textContent = "Saved.";
   }, "primary");
   page([["Profile"]], el("header", {}, el("h1", {}, icon("user-circle"), "Profile")),
     el("div", { class: "card" }, el("label", {}, "Account name", field("account", "input", { maxlength: "80" })),
