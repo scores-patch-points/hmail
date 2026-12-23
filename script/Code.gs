@@ -496,12 +496,27 @@ function send_(id, code) {
       batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
     } catch (e) {
       batch.forEach(function (r) { r.status = 'unsure'; }); write_('Sends', rows);
+      record_(c, rows);
       return { error: 'Gmail stopped the send: ' + String(e.message || e) + '. Check Sent before trying again.' };
     }
     write_('Sends', rows);
   }
   write_('Sends', rows);
+  if (!waiting.length || room <= 0) record_(c, rows);
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
+}
+// Each campaign is also kept as a file on a message in your own mail: what was written, who it went to, and when.
+// It is archived under the label "hmail data". A failure here never makes a send look failed.
+function record_(c, rows) {
+  try {
+    var data = { id: c.id, at: c.at, subject: c.subject, text: c.text, fromName: c.fromName,
+      people: rows.filter(function (r) { return r.campaign === c.id; }).map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
+    var file = Utilities.newBlob(JSON.stringify(data), 'application/json', 'hmail-campaign-' + c.id + '.json');
+    var thread = GmailApp.createDraft(me_(), 'hmail campaign record ' + c.id, 'The data for one campaign is attached.', { attachments: [file] }).send().getThread();
+    thread.addLabel(GmailApp.getUserLabelByName('hmail data') || GmailApp.createLabel('hmail data'));
+    thread.markRead();
+    thread.moveToArchive();
+  } catch (e) { console.log('Campaign record not saved: ' + e); }
 }
 function outbox_() {
   var rows = read_('Sends');
