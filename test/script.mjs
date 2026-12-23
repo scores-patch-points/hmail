@@ -377,5 +377,10 @@ console.log("limit fallback test passed");
   assert.match(got.html, /Unsubscribe/);
   assert.equal(ask("marksent", { id: made.id, emails: got.emails }).count, 2);
   assert.equal(ask("outbox").campaigns.find((c) => c.id === made.id).queued, 0);
+  // Gmail refused the group after all: it goes back to waiting, and nothing is set to send itself.
+  assert.equal(ask("notsent", { id: made.id, like: "nobody@q.org" }).ok, undefined);
+  assert.equal(ask("notsent", { id: made.id, like: "two@q.org" }).count, 2);
+  const after = ask("outbox").campaigns.find((c) => c.id === made.id);
+  assert.deepEqual([after.queued, after.status], [2, "approved"]);
 }
 console.log("by hand test passed");
