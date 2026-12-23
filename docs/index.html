@@ -96,6 +96,8 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 .guess{font-style:italic;font-weight:500}
 .wordmark{white-space:nowrap}
 .wordmark .logo{width:.92em;height:.92em;vertical-align:-.08em;margin-right:.04em}
+button.brand{border:0;background:none;padding:4px 8px 4px 0;font-size:18px;font-weight:700;box-shadow:none}button.brand:hover{background:none}
+.stats button.card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;font:inherit}.stats button.card b{font-size:28px}
 .figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
@@ -124,9 +126,10 @@ const wordmark = () => el("span", { class: "wordmark" }, el("img", { class: "log
 // Signed out anywhere means back to the start: nothing of yours stays on screen, and whoever asked stops there.
 async function api(path, body) {
   const out = await request(path, body);
+  if (["import", "list", "block", "name"].includes(path)) fetched = 0;
   if (out.status !== 401 || path === "state" || path === "login") return out;
   app.replaceChildren();
-  view = "home"; checked = false; opened = ""; note = ""; painted = false; localStorage.removeItem("copy");
+  view = "home"; checked = false; opened = ""; note = ""; store = null; fetched = 0; localStorage.removeItem("copy");
   history.replaceState(null, "", location.pathname);
   load();
   return new Promise(() => {});
@@ -239,11 +242,11 @@ function readAddress() {
 // The bar says where you can go; the trail under it says where you are.
 function topbar() {
   const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
-  const tab = (to, name, label) => isScript() && to !== "contacts" ? "" : el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
-  return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, wordmark()),
+  const tab = (to, name, label) => isScript() && to !== "contacts" && to !== "home" ? "" : el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
+  return el("nav", { class: "top", "aria-label": "Main" }, el("button", { type: "button", class: "brand", "aria-label": "hmail home", onclick: () => go("home") }, wordmark()),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); painted = false; view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -254,8 +257,8 @@ const page = (trail, ...parts) => app.replaceChildren(topbar(), trail.length ? c
 const draft = { fromName: "", subject: "", preview: "", body: "", to: "", blocks: null, lists: new Set() };
 let counted = 0;
 const picked = new Set(), filter = { words: "", list: "" };
-let note = "", checked = false, painted = false;
-// Your script takes a few seconds to answer, so the last contacts seen here are shown at once and then brought up to date.
+let note = "", checked = false, store = null, fetched = 0;
+// Your script takes seconds to answer, so every screen is drawn from the copy kept here and brought up to date behind it.
 const saved = () => { try { return isScript() && localStorage.getItem("token:" + server) && JSON.parse(localStorage.getItem("copy") || "null"); } catch { return null; } };
 
 const setup = (sender, name, label, path) => el("p", {},
@@ -716,15 +719,55 @@ function compose(s) {
   refresh();
 }
 
+function paint() {
+  if (view !== "contacts" && view !== "person") view = "home";
+  sender = store.s.sender;
+  if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
+  app.classList.toggle("wide", view === "contacts");
+  if (view === "person") return person();
+  if (view === "contacts") return contacts(store.d, store.s);
+  scriptHome(store.d);
+}
+const typing = () => document.activeElement.matches("input, textarea, select");
+async function fromScript() {
+  if (!localStorage.getItem("token:" + server)) return start();
+  const copy = store || saved();
+  if (copy && copy.server === server) { store = copy; paint(); } else page([], el("p", { class: "mute" }, "Loading your contacts…"));
+  if (store && Date.now() - fetched < 60000) return;
+  fetched = Date.now();
+  let s, d;
+  try { [s, d] = await Promise.all([api("state"), api("contacts")]); } catch { fetched = 0; if (!store) start("Could not reach your script."); return; }
+  if (s.status === 401) return start("Please sign in again.");
+  if (s.error || d.error) { fetched = 0; if (!store) start(s.error || d.error); return; }
+  const same = store && JSON.stringify(store.d) === JSON.stringify(d);
+  store = { server, s, d };
+  try { localStorage.setItem("copy", JSON.stringify(store)); } catch { /* too big to keep: it just loads each time */ }
+  // The person screen reads its own mail; nothing else is redrawn under someone's typing.
+  if (!same && view !== "person" && !typing()) paint();
+  if (checked) return;
+  checked = true;
+  const again = () => { fetched = 0; if (view !== "person" && !typing()) load(); };
+  api("google", {}).then((r) => r.ok && again()).catch(() => {});
+  (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } again(); })().catch(() => {});
+}
+function scriptHome(d) {
+  const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
+  const inList = (l) => d.contacts.filter((c) => (c.lists || "").split("\n").includes(l)).length;
+  page([], el("header", {}, el("h1", {}, icon("house"), "Home")), el("div", { class: "stats" },
+    tile("users", "People", d.contacts.length, {}),
+    tile("handshake", "Active clients", inList("Active clients"), { list: "Active clients" }),
+    tile("clock", "Waiting on you", d.contacts.filter((c) => c.waiting).length, { waiting: true }),
+    tile("megaphone", "Marketing", inList("Marketing"), { list: "Marketing" }),
+    tile("question", "Unconfirmed", inList("Unconfirmed"), { list: "Unconfirmed" }),
+    tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })));
+}
 async function load() {
   clearTimeout(timer);
   if (!hosted && !server) return start();
-  const copy = view === "contacts" || view === "home" ? saved() : null;
-  if (copy && !painted && copy.server === server) { painted = true; sender = copy.s.sender; view = "contacts"; app.classList.add("wide"); contacts(copy.d, copy.s); }
-  const early = isScript() && view !== "person" ? api("contacts") : null;
+  if (isScript()) return fromScript();
   let s;
   try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
-  if (s.status === 401) return hosted ? login(s.sender) : start(isScript() && localStorage.getItem("token:" + server) ? "Please sign in again." : undefined);
+  if (s.status === 401) return hosted ? login(s.sender) : start();
   if (s.status === 503) return page([["Unavailable"]], el("div", { class: "card" }, s.error));
   // Once each time the app opens, without holding up the screen.
   if (!checked) {
@@ -736,21 +779,12 @@ async function load() {
   sender = s.sender;
   if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
   app.classList.toggle("wide", view === "contacts" || view === "new");
-  if (isScript() && view !== "person") view = "contacts";
   if (view === "new") return compose(s);
   if (view === "brand") return branding(s);
   if (view === "outbox") return outbox(s);
   if (view === "message") return message(s);
   if (view === "person") return person(s);
-  if (view === "contacts") {
-    const d = await (early || api("contacts"));
-    if (!isScript()) return contacts(d, s);
-    try { localStorage.setItem("copy", JSON.stringify({ server, s, d })); } catch { /* too big to keep: it just loads each time */ }
-    // Redraw unless someone is in the middle of typing.
-    if (painted && document.activeElement.matches("input, textarea, select")) return;
-    painted = true;
-    return contacts(d, s);
-  }
+  if (view === "contacts") return contacts(await api("contacts"), s);
   home(s);
   if (Date.now() - counted > 3e5) { counted = Date.now(); api("allowance", {}).then((a) => a.checked !== s.checked && view === "home" && load()).catch(() => {}); }
   timer = setTimeout(() => { if (!document.activeElement.matches("textarea, input")) load(); }, 15000);
