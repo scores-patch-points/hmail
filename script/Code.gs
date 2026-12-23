@@ -22,6 +22,7 @@ function setup() {
 }
 /** Throws the old keys away. Anything connected has to connect again. */
 function newKeys() {
+  if (Session.getActiveUser().getEmail().toLowerCase() !== me_()) return;
   var p = PropertiesService.getScriptProperties();
   p.setProperty('KEY', secret_());
   p.setProperty('TIMER_KEY', secret_());
@@ -38,6 +39,7 @@ function opened_(mark) {
 }
 function doGet(e) {
   if (e && e.parameter && e.parameter.o) return opened_(String(e.parameter.o));
+  if (e && e.parameter && e.parameter.u) return leave_(String(e.parameter.u), e.parameter.yes === '1');
   var who = Session.getActiveUser().getEmail().toLowerCase(), key = PropertiesService.getScriptProperties().getProperty('KEY');
   var id = (String(ScriptApp.getService().getUrl()).match(/\/s\/([\w-]+)\/exec$/) || [])[1];
   // The owner's first visit does the setting up, so nothing has to be run from the editor.
@@ -465,7 +467,25 @@ function today_() {
   var since = new Date(Date.now() - 864e5).toISOString();
   return read_('Sends').filter(function (r) { return r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length;
 }
-function footer_() { return '\n\n--\nTo stop these emails: mailto:' + me_() + '?subject=unsubscribe (or reply with the subject "unsubscribe").'; }
+// A message of one person's own carries a link to a page that takes them off. A shared one can only offer a mail to you.
+function leaveLink_(mark) {
+  var home = PropertiesService.getScriptProperties().getProperty('HOME');
+  return mark && home ? home + '?u=' + mark : 'mailto:' + me_() + '?subject=unsubscribe';
+}
+function footer_(mark) { return '\n\n--\nUnsubscribe: ' + leaveLink_(mark); }
+function footerHtml_(mark) { return '<div style="margin-top:24px;font-size:12px;color:#8a8a8a">Don\'t want these emails? <a href="' + leaveLink_(mark) + '" style="color:#8a8a8a">Unsubscribe</a></div>'; }
+// The link asks first, because mail scanners follow links by themselves. Only the button on the page takes anyone off.
+function leave_(mark, yes) {
+  var page = function (words) { return HtmlService.createHtmlOutput('<body style="font:16px system-ui;text-align:center;padding:4em 1em">' + words + '</body>').setTitle('Unsubscribe'); };
+  if (!/^m[0-9a-f]{32}$/.test(mark)) return page('<p>That link is not complete. Reply to the email with the subject "unsubscribe" instead.</p>');
+  if (!yes) return page('<h2>Stop these emails?</h2><a href="' + leaveLink_(mark) + '&yes=1" target="_top" style="display:inline-block;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border-radius:8px;text-decoration:none">Yes, unsubscribe me</a>');
+  var done = locked_(function () {
+    var row = read_('Sends').filter(function (r) { return r.mark === mark; })[0];
+    if (row) merge_([{ email: row.email, blocked: 'yes' }]);
+    return !!row;
+  });
+  return page(done ? '<h2>You are unsubscribed.</h2><p>You will not be sent these emails again.</p>' : '<p>We could not find that. Reply to the email with the subject "unsubscribe" instead.</p>');
+}
 // Anyone who has written "unsubscribe" as a subject is not written to again.
 function unsubscribed_() {
   var threads = GmailApp.search('subject:unsubscribe to:me', 0, 100), me = me_(), found = [];
@@ -539,9 +559,9 @@ function sigClean_(sig) {
 }
 function message_html_(text, sig, mark) {
   var signed = !sig ? '' : '<br><br>' + (formatted_(sig) ? sig : markup_(sig));
-  return '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">' + markup_(text) + signed + '<br>' + markup_(footer_()) + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
+  return '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">' + markup_(text) + signed + footerHtml_(mark) + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
 }
-function words_(c) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '') + footer_()); }
+function words_(c, mark) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '')) + footer_(mark); }
 // Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.
 // A row is marked before its mail goes, so a failed run cannot send it twice.
 function send_(id, code) {
@@ -567,7 +587,7 @@ function send_(id, code) {
     batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); write_('Sends', rows);
     try {
       if (c.track) for (; at < batch.length; at++) {
-        post_(batch[at].email, c.subject, words_(c), { htmlBody: message_html_(c.text, c.sig, batch[at].mark), name: c.fromName || undefined });
+        post_(batch[at].email, c.subject, words_(c, batch[at].mark), { htmlBody: message_html_(c.text, c.sig, batch[at].mark), name: c.fromName || undefined });
         batch[at].status = 'sent'; sent++; room--;
       } else {
         post_(me_(), c.subject, words_(c), { htmlBody: message_html_(c.text, c.sig, ''), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
