@@ -293,3 +293,14 @@ console.log("preview test passed");
   const key = props.KEY; visitor = ""; g.newKeys(); assert.equal(props.KEY, key);
 }
 console.log("unsubscribe test passed");
+// A formatted message is sent as written, with a plain copy made from it, and nothing that could run.
+{
+  const before = outgoing.length;
+  const made = ask("draft", { subject: "Rich", html: '<div><b>Hi</b> <a href="https://x.test/f">form</a></div><ul><li>one</li></ul><script>x()</script><img src="https://x.test/a.png" onerror="y()">', emails: ["r@t.org"], approved: true });
+  assert.equal(ask("send", { id: made.id }).sent, 1);
+  const m = outgoing[before];
+  assert.match(m.htmlBody, /<b>Hi<\/b> <a href="https:\/\/x\.test\/f">form<\/a><\/div><ul><li>one<\/li><\/ul><img src="https:\/\/x\.test\/a\.png">/);
+  assert.match(m.body, /^Hi form \(https:\/\/x\.test\/f\)\n+\u2022 one/);
+  assert(!/script|onerror/.test(m.htmlBody));
+}
+console.log("rich message test passed");

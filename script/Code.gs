@@ -5,7 +5,7 @@ var SHEETS = {
   Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
   Traces: ['email', 'kind', 'at'],
   Threads: ['thread', 'email', 'mine', 'theirs'],
-  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per', 'sig', 'review'],
+  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per', 'sig', 'review', 'html'],
   Sends: ['campaign', 'email', 'status', 'at', 'mark'],
   Opens: ['mark', 'at'],
   Kept: ['part']
@@ -512,7 +512,11 @@ function stopped_() {
 /** Holds a campaign. Unless another of your accounts has already had it approved, a draft in this Gmail carries the code that releases it. */
 function draft_(body) {
   var subject = String(body.subject || '').trim().slice(0, 200), text = String(body.text || '').slice(0, 30000), fromName = String(body.fromName || '').replace(/[\r\n<>]/g, '').slice(0, 80);
-  if (!subject || !text.trim()) return { error: 'Give a subject and a message.' };
+  // A message written in the editor or pasted as HTML arrives formatted; its plain words are taken from it.
+  if (String(body.html || '').length > 45000) return { error: 'That message is too long to keep. Shorten it, or link to pictures instead of pasting them in.' };
+  var html = body.html ? strip_(String(body.html)) : '';
+  if (html) text = htmlText_(html);
+  if (!subject || !(text.trim() || /<img/i.test(html))) return { error: 'Give a subject and a message.' };
   // There is one signature, kept apart from the words and added once as each message goes.
   var signature = profile_().signature || '';
   // The address opens are reported to: the public form of this web app's own address.
@@ -530,11 +534,11 @@ function draft_(body) {
   if (code) {
     var note = 'NOT SENT YET. This goes to ' + to.length + (to.length === 1 ? ' person' : ' people') + ' after you type the PIN ' + code + ' into hmail.';
     var message = GmailApp.createDraft(me_(), '[Review] ' + subject, note + '\n\n----------\n\n' + words_({ text: text, sig: signature }),
-      { htmlBody: '<p style="font-family:Arial;background:#f3ecff;padding:10px"><b>' + note + '</b></p>' + message_html_(text, signature, '') }).send();
+      { htmlBody: '<p style="font-family:Arial;background:#f3ecff;padding:10px"><b>' + note + '</b></p>' + message_html_(text, signature, '', html) }).send();
     review = message.getId();
     try { message.getThread().moveToInbox(); message.markUnread(); } catch (e) { console.log('The preview may be outside the inbox: ' + e); }
   }
-  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved', track: track, per: per || '', sig: signature, review: review });
+  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved', track: track, per: per || '', sig: signature, review: review, html: html });
   write_('Campaigns', campaigns);
   write_('Sends', read_('Sends').concat(to.map(function (e) { return { campaign: id, email: e, status: 'queued', at: '' }; })));
   return { ok: true, id: id, count: to.length, skipped: (body.emails || []).length - to.length };
@@ -550,23 +554,26 @@ function markup_(text) {
 }
 // A signature is either plain words or a formatted block pasted from Gmail.
 function formatted_(sig) { return /^\s*</.test(sig); }
-function sigText_(sig) {
-  if (!formatted_(sig)) return sig;
-  return sig.replace(/<a [^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)').replace(/<br\s*\/?>|<\/(div|p|tr|li)>/gi, '\n').replace(/<[^>]+>/g, '')
+function htmlText_(html) {
+  return String(html).replace(/<a [^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)').replace(/<li[^>]*>/gi, '\u2022 ')
+    .replace(/<br\s*\/?>|<\/(div|p|tr|li|h[1-6]|ul|ol)>/gi, '\n').replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
 }
-// Anything that could run is taken out, and Comic Sans becomes Georgia.
+function sigText_(sig) { return formatted_(sig) ? htmlText_(sig) : sig; }
+// Anything that could run is taken out.
+function strip_(html) {
+  return String(html).replace(/<(script|style|iframe|object|embed|form|svg)\b[\s\S]*?<\/\1>/gi, '').replace(/<\/?(script|style|iframe|object|embed|link|meta|base|form|input|button|svg)\b[^>]*>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '').replace(/(href|src)\s*=\s*("|')\s*(javascript|data|vbscript):[^"']*\2/gi, '');
+}
+// A signature also has Comic Sans turned into Georgia.
 function sigClean_(sig) {
   var s = String(sig || '').trim();
   if (!formatted_(s)) return s.slice(0, 1000);
-  s = s.replace(/<(script|style|iframe|object|embed|form|svg)\b[\s\S]*?<\/\1>/gi, '').replace(/<\/?(script|style|iframe|object|embed|link|meta|base|form|input|button|svg)\b[^>]*>/gi, '')
-    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '').replace(/(href|src)\s*=\s*("|')\s*(javascript|data|vbscript):[^"']*\2/gi, '')
-    .replace(/(&quot;|'|")?comic sans( ms)?\1/gi, 'georgia');
-  return s.slice(0, 8500);
+  return strip_(s).replace(/(&quot;|'|")?comic sans( ms)?\1/gi, 'georgia').slice(0, 8500);
 }
-function message_html_(text, sig, mark) {
+function message_html_(text, sig, mark, html) {
   var signed = !sig ? '' : '<br><br>' + (formatted_(sig) ? sig : markup_(sig));
-  return '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">' + markup_(text) + signed + footerHtml_(mark) + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
+  return '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">' + (html || markup_(text)) + signed + footerHtml_(mark) + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
 }
 function words_(c, mark) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '')) + footer_(mark); }
 // Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.
@@ -596,10 +603,10 @@ function send_(id, code) {
     batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); patch_('Sends', rows, batch);
     try {
       if (c.track) for (; at < batch.length; at++) {
-        post_(batch[at].email, c.subject, words_(c, batch[at].mark), { htmlBody: message_html_(c.text, c.sig, batch[at].mark), name: c.fromName || undefined });
+        post_(batch[at].email, c.subject, words_(c, batch[at].mark), { htmlBody: message_html_(c.text, c.sig, batch[at].mark, c.html), name: c.fromName || undefined });
         batch[at].status = 'sent'; sent++; room--;
       } else {
-        post_(me_(), c.subject, words_(c), { htmlBody: message_html_(c.text, c.sig, ''), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
+        post_(me_(), c.subject, words_(c), { htmlBody: message_html_(c.text, c.sig, '', c.html), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
         batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
       }
     } catch (e) {
@@ -766,7 +773,7 @@ function outbox_() {
   });
   return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
     var t = by[c.id] || { total: 0, sent: 0, queued: 0, opened: 0, hours: {} };
-    return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, status: c.status, track: !!c.track, per: Number(c.per) || 0,
+    return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, html: c.html, status: c.status, track: !!c.track, per: Number(c.per) || 0,
       total: t.total, sent: t.sent, queued: t.queued, opened: t.opened, batches: Object.keys(t.hours).sort().map(function (k) { return t.hours[k]; }) };
   }) };
 }
