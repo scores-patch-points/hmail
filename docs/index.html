@@ -106,6 +106,7 @@ button.brand{border:0;background:none;padding:4px 8px 4px 0;font-size:18px;font-
 .mail.unread{background:var(--card)}.mail.unread>b,.mail.unread>span>span,.mail.unread time{font-weight:700;color:var(--ink)}.older{margin:6px auto;display:flex}
 .mailbar{display:flex;gap:6px;align-items:center;margin:-6px -6px 10px;flex-wrap:wrap}.letters h2{font-weight:500;font-size:21px}.letter{border-top:1px solid var(--line);padding:10px 0}.letterhead{display:flex;gap:12px;align-items:center;width:100%;text-align:left;border:0;padding:4px 0;font-weight:400;justify-content:flex-start;background:none}.letterhead .from{display:flex;flex-direction:column;flex:1;min-width:0}.letterhead small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.letterhead time{font-size:12px;color:var(--mute)}.letterbody{display:block;width:100%;border:0;background:#fff;color-scheme:light;min-height:60px;margin:8px 0}.reply{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}.reply textarea{border:0;width:100%;resize:vertical}
 @media(max-width:760px){.gmail{grid-template-columns:1fr}.gmail .side{position:static;display:flex;flex-wrap:wrap}.mail{grid-template-columns:1fr auto}.mail>span{grid-column:1/-1;order:3}}
+.preview-text{white-space:pre-wrap;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:12px}details.card summary{cursor:pointer}
 .figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
@@ -252,11 +253,11 @@ function readAddress() {
 function topbar() {
   const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
   const link = (to, name, label) => el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
-  const tab = (to, name, label) => isScript() ? (["home", "inbox", "contacts"].includes(to) ? link(to, name, label) : "") : to === "inbox" ? "" : link(to, name, label);
+  const tab = (to, name, label) => isScript() ? (["home", "inbox", "new", "outbox", "contacts"].includes(to) ? link(to, name, label) : "") : to === "inbox" ? "" : link(to, name, label);
   return el("nav", { class: "top", "aria-label": "Main" }, el("button", { type: "button", class: "brand", "aria-label": "hmail home", onclick: () => go("home") }, wordmark()),
     tab("home", "house", "Home"), tab("inbox", "envelope-simple", "Inbox"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); localStorage.removeItem("accounts"); letter.rooms.clear(); letter.held = null; Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -849,13 +850,15 @@ function sellerDomains() {
     el("div", { class: "row" }, button("check", "Save", () => setSources({ never: never.value.toLowerCase().split(/[\s,]+/).map((x) => x.replace(/^.*@/, "")).filter((x) => x.includes(".")) }))));
 }
 function paint() {
-  if (!["contacts", "person", "inbox"].includes(view)) view = "home";
+  if (!["contacts", "person", "inbox", "new", "outbox"].includes(view)) view = "home";
   sender = store.s.sender;
   if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
   app.classList.toggle("wide", view === "contacts");
   if (view === "person") return person();
   if (view === "contacts") return contacts(seen(), store.s);
   if (view === "inbox") return inboxView();
+  if (view === "new") return writeView();
+  if (view === "outbox") return sentView();
   scriptHome(seen());
 }
 const typing = () => document.activeElement.matches("input, textarea, select");
@@ -921,6 +924,102 @@ async function ahead() {
     if (people.get(c.email)?.stamp !== stamp(c.email)) await fetchPerson(c.email).catch(() => {});
   }
 }
+// ---- your accounts ----
+// Each Gmail account runs its own copy of the script; this browser holds each one's address and key.
+const extras = () => { try { return JSON.parse(localStorage.getItem("accounts") || "[]"); } catch { return []; } };
+const accounts = () => [{ server, key: localStorage.getItem("token:" + server), email: store?.s.sender }, ...extras()];
+const callAt = async (a, path, body) => (await fetch(a.server, { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key: a.key, path, body }), credentials: "omit" })).json();
+// Shares a list out in proportion to what each account may still send today.
+function split(emails, rooms) {
+  const parts = rooms.map(() => []), total = rooms.reduce((n, r) => n + r, 0);
+  emails.forEach((e) => { let best = 0, score = Infinity; rooms.forEach((r, i) => { const s = r > 0 ? (parts[i].length + 1) / r : total ? Infinity : parts[i].length; if (s < score) { best = i; score = s; } }); parts[best].push(e); });
+  return parts;
+}
+// ---- end of sharing out ----
+const letter = { subject: "", text: "", fromName: "", list: "Clients", off: new Set(), rooms: new Map(), held: null, said: "" };
+async function readRooms() {
+  for (const a of accounts()) {
+    if (letter.rooms.has(a.server)) continue;
+    const s = await callAt(a, "state").catch(() => null);
+    letter.rooms.set(a.server, s && !s.error ? { email: s.sender, room: Math.max(0, (s.cap || 0) - (s.today || 0)) } : { email: a.email || "Not answering", room: 0, broken: true });
+    if (view === "new" && !typing()) writeView();
+  }
+}
+const recipients = () => seen().contacts.filter((c) => !c.blocked && c.type !== "Marketing" && (c.lists || "").split("\n").includes(letter.list)).map((c) => c.email);
+function writeView() {
+  readRooms();
+  const lists = [...listsOf(seen().contacts)].filter(([l]) => !["All", "Marketing", "Bouncy", "Unconfirmed"].includes(l));
+  const chosen = () => accounts().filter((a) => !letter.off.has(a.server) && !letter.rooms.get(a.server)?.broken);
+  const preview = el("div", { class: "card preview-text" });
+  const draw = () => preview.replaceChildren(el("b", {}, letter.subject || "Subject"), el("div", {}, letter.text || "Your message"), el("small", { class: "mute" }, "-- A line saying how to unsubscribe is added at the end."));
+  const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = letter[key]; n.addEventListener("input", () => { letter[key] = n.value; letter.held = null; draw(); }); return n; };
+  const which = el("select", { "aria-label": "List" }, ...lists.map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
+  which.value = letter.list; which.addEventListener("change", () => { letter.list = which.value; letter.held = null; writeView(); });
+  const to = recipients(), using = chosen(), parts = split(to, using.map((a) => letter.rooms.get(a.server)?.room || 0));
+  const accountRow = (a) => { const info = letter.rooms.get(a.server), box = el("input", { type: "checkbox" }), i = using.findIndex((x) => x.server === a.server); box.checked = !letter.off.has(a.server) && !info?.broken; box.disabled = !!info?.broken;
+    box.addEventListener("change", () => { box.checked ? letter.off.delete(a.server) : letter.off.add(a.server); letter.held = null; writeView(); });
+    return el("label", { class: "switch" }, box, el("span", {}, info?.email || a.email || "Checking…"), el("small", { class: "mute" }, info ? (info.broken ? "not answering" : (i >= 0 ? parts[i].length + " of them · " : "") + info.room + " left today") : "")); };
+  const said = el("p", { class: "mute", role: "status" }, letter.said), say = (t) => { letter.said = t; said.textContent = t; };
+  const hold = button("envelope-simple", "Put a draft in my Gmail", async () => {
+    if (!using.length) return say("Choose an account.");
+    hold.disabled = true; say("Making the draft…");
+    const first = await callAt(using[0], "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails: parts[0] }).catch(() => ({ error: "Could not reach " + (using[0].email || "your script") + "." }));
+    if (first.error) { hold.disabled = false; return say(first.error); }
+    letter.held = { first: using[0], id: first.id, rest: using.slice(1).map((a, i) => ({ a, emails: parts[i + 1] })).filter((x) => x.emails.length) };
+    say(""); writeView();
+  }, "primary");
+  let release = "";
+  if (letter.held) {
+    const code = el("input", { inputmode: "numeric", autocomplete: "off", placeholder: "Code from the draft", style: "max-width:200px;margin:0" });
+    const go_ = button("paper-plane-tilt", "Send to " + to.length, async () => {
+      go_.disabled = true; say("Sending…");
+      const held = letter.held;
+      let r = await callAt(held.first, "send", { id: held.id, code: code.value }).catch(() => ({ error: "No answer. Look in Sent and the Outbox before trying again." }));
+      if (r.error) { go_.disabled = false; return say(r.error); }
+      let sent = r.sent, left = r.left;
+      const more = async (a, id) => { while (r.ok && r.left && !r.capped && r.sent) { r = await callAt(a, "send", { id }); if (r.ok) { sent += r.sent; left = r.left; } say("Sending… " + sent + " so far"); } };
+      await more(held.first, held.id);
+      const problems = r.error ? [r.error] : [];
+      let waiting = left;
+      for (const { a, emails } of held.rest) {
+        const made = await callAt(a, "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails, approved: true }).catch(() => ({ error: "not answering" }));
+        if (made.error) { problems.push((a.email || "An account") + ": " + made.error); continue; }
+        r = await callAt(a, "send", { id: made.id }).catch(() => ({ error: "no answer; check its Sent folder" }));
+        if (r.error) { problems.push((a.email || "An account") + ": " + r.error); continue; }
+        sent += r.sent; left = r.left; await more(a, made.id); waiting += left;
+      }
+      letter.held = null; letter.rooms.clear();
+      letter.said = "Sent to " + sent + "." + (waiting ? " " + waiting + " wait for tomorrow's limit; send them from the Outbox." : "") + (problems.length ? " " + problems.join(" ") : "");
+      writeView();
+    }, "primary");
+    release = el("div", { class: "card" }, el("p", {}, "A draft is in " + (letter.rooms.get(letter.held.first.server)?.email || "your Gmail") + ". Read it, then type its code here."), el("div", { class: "row" }, code, go_));
+  }
+  page([["New"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New email")),
+    el("div", { class: "compose" },
+      el("div", {}, el("div", { class: "card" }, el("label", {}, "To", which), el("label", {}, "From name", field("fromName", "input", { placeholder: "Your name or business" })), el("label", {}, "Subject", field("subject", "input", {})), el("label", {}, "Message", field("text", "textarea", { rows: "12" }))),
+        el("div", { class: "card" }, el("h2", {}, "Send from"), ...accounts().map(accountRow),
+          el("details", { class: "quiet" }, el("summary", {}, "Add another Gmail account"), el("p", { class: "mute" }, "Set hmail's script up in that account, open its web address while signed in to it, and press Continue. It is added here."))),
+        el("div", { class: "row" }, hold), said, release),
+      el("div", { class: "out" }, preview)));
+  draw();
+}
+let outboxes = null;
+async function sentView() {
+  const show = () => page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
+    ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
+      const n = (s) => c.people.filter((x) => x.status === s).length, queued = n("queued");
+      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("span", { class: "mute" }, "  " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its code" : n("sent") + " sent" + (queued ? ", " + queued + " waiting" : "") + (n("unsure") ? ", " + n("unsure") + " unsure" : "")))),
+        el("div", { class: "preview-text" }, c.text), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
+        queued && c.status === "approved" ? button("paper-plane-tilt", "Send the " + queued + " waiting", async () => { const r = await callAt(c.account, "send", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }) : "");
+    })));
+  show();
+  if (outboxes) return;
+  const all = [];
+  for (const a of accounts()) { const r = await callAt(a, "outbox").catch(() => null); const who = letter.rooms.get(a.server)?.email || a.email || ""; for (const c of r?.campaigns || []) all.push({ ...c, account: a, from: who }); }
+  outboxes = all.sort((x, y) => y.at.localeCompare(x.at));
+  if (view === "outbox") { show(); outboxes = null; }
+}
+
 // ---- the inbox ----
 const mailbox = { threads: null, open: "", all: true, words: "", read: new Map(), drafts: new Map(), loading: false, at: 0, error: "", more: false, next: 0, scroll: 0 };
 const marketer = (email) => { const c = store && seen().contacts.find((x) => x.email.toLowerCase() === email); const d = email.split("@")[1] || ""; return c ? c.type === "Marketing" : SELLERS.test(d) || ROBOT.test(email); };
@@ -1076,7 +1175,14 @@ async function load() {
 }
 window.addEventListener("popstate", () => { readAddress(); load(); });
 // A connect link carries the script's address and key after the #, which no server is ever sent.
-function connect(url, key) { server = url.trim(); localStorage.setItem("server", server); localStorage.setItem("token:" + server, key.trim()); }
+function connect(url, key) {
+  const first = localStorage.getItem("server");
+  if (first && first !== url.trim() && localStorage.getItem("token:" + first) && first.startsWith("https://script.google.com/")) {
+    localStorage.setItem("accounts", JSON.stringify([...JSON.parse(localStorage.getItem("accounts") || "[]").filter((a) => a.server !== url.trim()), { server: url.trim(), key: key.trim() }]));
+    server = first; return;
+  }
+  server = url.trim(); localStorage.setItem("server", server); localStorage.setItem("token:" + server, key.trim());
+}
 if (!hosted && location.hash.startsWith("#connect=")) {
   const q = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, "", location.pathname);

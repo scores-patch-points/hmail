@@ -21,7 +21,7 @@ const threads = [
   { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
 ].map((t) => ({ ...t, getId: () => t.id, getMessages: () => t.messages, isUnread: () => false, moveToArchive: () => archived.push(t.id) }));
 let searches = [], visitor = "", archived = [];
-const replies = [];
+const replies = [], drafts = [], outgoing = [];
 const g = {
   console: { log() {} },
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = String(v)), deleteProperty: (k) => delete props[k] }) },
@@ -35,6 +35,8 @@ const g = {
   GmailApp: {
     search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
+    createDraft: (to, subject, body) => drafts.push({ to, subject, body }),
+    sendEmail: (to, subject, body, opts) => outgoing.push({ to, subject, body, ...opts }),
     getThreadById: (id) => threads.find((t) => t.id === id),
     getMessageById: (id) => threads.flatMap((t) => t.messages).find((m) => m.getId() === id),
   },
@@ -140,5 +142,27 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.deepEqual(replies, ["On our way."]);
   assert.equal(ask("archive", { id: "t2" }).ok, true);
   assert.deepEqual(archived, ["t2"]);
+}
+// Sending: nothing goes without the code from the draft, fifty to a message, never twice.
+{
+  const emails = Array.from({ length: 70 }, (_, i) => "p" + i + "@agency.gov");
+  const made = ask("draft", { subject: "Rides", text: "Hello", fromName: "Us", emails: [...emails, "gone@agency.gov", "not an address"] });
+  assert.equal(made.count, 70);
+  assert.equal(outgoing.length, 0);
+  assert.match(ask("send", { id: made.id, code: "1" }).error, /not the code/);
+  assert.equal(outgoing.length, 0);
+  const code = drafts.at(-1).body.match(/code (\d{6})/)[1];
+  assert.deepEqual([ask("send", { id: made.id, code }).sent, outgoing.length, outgoing[0].bcc.split(",").length, outgoing[0].to], [70, 2, 50, ME]);
+  assert.match(outgoing[0].body, /subject=unsubscribe/);
+  assert.equal(ask("send", { id: made.id }).sent, 0);
+  assert.equal(outgoing.length, 2);
+  assert.equal(ask("outbox").campaigns[0].people.filter((x) => x.status === "sent").length, 70);
+}
+// A list is shared out by what each account may still send.
+{
+  const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("function split(");
+  const split = new Function(page.slice(from, page.indexOf("// ---- end of sharing out ----", from)) + "return split;")();
+  assert.deepEqual(split(Array.from({ length: 16 }, (_, i) => i), [1500, 100]).map((x) => x.length), [15, 1]);
+  assert.deepEqual(split([1, 2, 3, 4], [100, 100]).map((x) => x.length), [2, 2]);
 }
 console.log("script tests passed");

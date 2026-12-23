@@ -4,7 +4,9 @@ var SITE = 'https://scores-patch-points.github.io/hmail/';
 var SHEETS = {
   Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
   Traces: ['email', 'kind', 'at'],
-  Threads: ['thread', 'email', 'mine', 'theirs']
+  Threads: ['thread', 'email', 'mine', 'theirs'],
+  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status'],
+  Sends: ['campaign', 'email', 'status', 'at']
 };
 var BUDGET = 25000; // a request from the website stays short; the next one carries on
 
@@ -48,7 +50,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -60,6 +62,9 @@ function route_(name, query, body) {
   if (name === 'state') return state_();
   if (name === 'contacts') return changes_(contacts_(), body.have);
   if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
+  if (name === 'draft') return draft_(body);
+  if (name === 'send') return send_(String(body.id || ''), String(body.code || ''));
+  if (name === 'outbox') return outbox_();
   if (name === 'inbox') return inbox_(Number(query.from) || 0);
   if (name === 'thread') return thread_(String(query.id || ''), query.seen === '1');
   if (name === 'reply') return reply_(String(body.id || ''), String(body.text || ''), !!body.all);
@@ -89,13 +94,13 @@ function book_() {
   return book;
 }
 function read_(name) {
-  var rows = book_().getSheetByName(name).getDataRange().getValues(), head = SHEETS[name];
+  var rows = tab_(name).getDataRange().getValues(), head = SHEETS[name];
   return rows.slice(1).map(function (r) { var o = {}; head.forEach(function (h, i) { o[h] = String(r[i] === undefined || r[i] === null ? '' : r[i]); }); return o; });
 }
 // A cell that begins like a formula is kept as plain words.
 function safe_(v) { var s = String(v === undefined || v === null ? '' : v); return /^[=+\-@]/.test(s) ? "'" + s : s; }
 function write_(name, list) {
-  var sheet = book_().getSheetByName(name), head = SHEETS[name], old = sheet.getLastRow();
+  var sheet = tab_(name), head = SHEETS[name], old = sheet.getLastRow();
   var rows = list.map(function (o) { return head.map(function (h) { return safe_(o[h]); }); });
   if (rows.length) sheet.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
   if (old > rows.length + 1) sheet.getRange(rows.length + 2, 1, old - rows.length - 1, head.length).clearContent();
@@ -212,7 +217,7 @@ function sort_(traces, threads) {
 // ---- what the website asks for ----
 function state_() {
   var p = PropertiesService.getScriptProperties();
-  return { status: 200, script: true, sender: me_(), fromName: me_(), cap: 0, today: 0, checked: false, campaigns: [], review: null, brand: null, template: null, highlevel: null,
+  return { status: 200, script: true, sender: me_(), fromName: me_(), cap: cap_(), today: today_(), checked: true, campaigns: [], review: null, brand: null, template: null, highlevel: null,
     sheet: book_().getUrl(), blocked: read_('Contacts').filter(function (c) { return c.blocked; }).map(function (c) { return c.email; }).sort() };
 }
 function contacts_() {
@@ -419,4 +424,86 @@ function sheet_(body) {
 }
 function reread_() {
   (saved_().sheets || []).forEach(function (x) { try { readSheet_(x.url); } catch (e) { console.log('A linked sheet could not be read.'); } });
+}
+
+// A tab added in a later version is made the first time it is needed.
+function tab_(name) {
+  var book = book_(), sheet = book.getSheetByName(name);
+  if (!sheet) { try { sheet = book.insertSheet(name); sheet.getRange(1, 1, 1, SHEETS[name].length).setValues([SHEETS[name]]); } catch (e) { sheet = book.getSheetByName(name); } }
+  return sheet;
+}
+
+// ---- sending ----
+// Google's daily limit on recipients: far lower for a free address than for a business one.
+function cap_() { return /@(gmail|googlemail)\.com$/.test(me_()) ? 100 : 1500; }
+function today_() {
+  var since = new Date(Date.now() - 864e5).toISOString();
+  return read_('Sends').filter(function (r) { return r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length;
+}
+function footer_() { return '\n\n--\nTo stop these emails: mailto:' + me_() + '?subject=unsubscribe (or reply with the subject "unsubscribe").'; }
+// Anyone who has written "unsubscribe" as a subject is not written to again.
+function unsubscribed_() {
+  var threads = GmailApp.search('subject:unsubscribe to:me', 0, 100), me = me_(), found = [];
+  (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages) {
+    messages.forEach(function (m) {
+      var from = addresses_(m.getFrom())[0];
+      if (from && from !== me && /^\s*unsubscribe\b/i.test(m.getSubject())) found.push({ email: from, blocked: 'yes' });
+    });
+  });
+  if (found.length) merge_(found);
+}
+function stopped_() {
+  var out = {};
+  read_('Contacts').forEach(function (c) { if (c.blocked || lists_(c).indexOf('Bouncy') >= 0 || c.health === 'Bouncy') out[c.email.toLowerCase()] = true; });
+  return out;
+}
+/** Holds a campaign. Unless another of your accounts has already had it approved, a draft in this Gmail carries the code that releases it. */
+function draft_(body) {
+  var subject = String(body.subject || '').trim().slice(0, 200), text = String(body.text || '').slice(0, 30000), fromName = String(body.fromName || '').replace(/[\r\n<>]/g, '').slice(0, 80);
+  if (!subject || !text.trim()) return { error: 'Give a subject and a message.' };
+  unsubscribed_();
+  var no = stopped_(), seen = {}, to = [];
+  (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !seen[e]) { seen[e] = true; to.push(e); } });
+  if (!to.length) return { error: 'Nobody on that list can be written to.' };
+  var id = Utilities.getUuid(), code = body.approved ? '' : String(100000 + Math.floor(Math.random() * 900000)), at = new Date().toISOString();
+  if (code) GmailApp.createDraft(me_(), '[Review] ' + subject, 'NOT SENT YET. This goes to ' + to.length + ' people after you type the code ' + code + ' into hmail.\n\n----------\n\n' + text + footer_());
+  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved' });
+  write_('Campaigns', campaigns);
+  write_('Sends', read_('Sends').concat(to.map(function (e) { return { campaign: id, email: e, status: 'queued', at: '' }; })));
+  return { ok: true, id: id, count: to.length, skipped: (body.emails || []).length - to.length };
+}
+// Fifty to a message, hidden from each other. A row is marked before its mail goes, so a failed run cannot send it twice.
+function send_(id, code) {
+  var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
+  if (!c) return { error: 'That campaign is gone.' };
+  if (c.status === 'draft') {
+    if (code.trim() !== c.code) return { error: 'That is not the code in the draft.' };
+    c.status = 'approved'; write_('Campaigns', campaigns);
+  }
+  unsubscribed_();
+  var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, room = cap_() - today_();
+  var waiting = rows.filter(function (r) { return r.campaign === id && r.status === 'queued'; });
+  waiting.forEach(function (r) { if (no[r.email]) r.status = 'skipped'; });
+  waiting = waiting.filter(function (r) { return r.status === 'queued'; });
+  while (waiting.length && room > 0 && Date.now() - started < BUDGET) {
+    var batch = waiting.splice(0, Math.min(50, room)), now = new Date().toISOString();
+    batch.forEach(function (r) { r.status = 'sending'; r.at = now; }); write_('Sends', rows);
+    try {
+      GmailApp.sendEmail(me_(), c.subject, c.text + footer_(), { bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
+      batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
+    } catch (e) {
+      batch.forEach(function (r) { r.status = 'unsure'; }); write_('Sends', rows);
+      return { error: 'Gmail stopped the send: ' + String(e.message || e) + '. Check Sent before trying again.' };
+    }
+    write_('Sends', rows);
+  }
+  write_('Sends', rows);
+  return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
+}
+function outbox_() {
+  var rows = read_('Sends');
+  return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
+    var mine = rows.filter(function (r) { return r.campaign === c.id; });
+    return { id: c.id, at: c.at, subject: c.subject, text: c.text, status: c.status, people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
+  }) };
 }
