@@ -66,4 +66,15 @@ assert.equal(ask("name", { email: "bob@agency.gov", name: "Robert Lee" }).ok, tr
 assert.equal(ask("contacts").contacts.find((c) => c.email === "bob@agency.gov").name, "Robert Lee");
 { const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("const SHARED = "), guess = new Function(page.slice(from, page.indexOf("const known = ", from)) + "return guessName;")();
   assert.deepEqual(["deborah.archer@x.gov", "j.smith2@x.gov", "mary_jo.van-dyke@x.org", "records.unit@x.gov", "jsmith@x.gov", "info@x.org"].map(guess), ["Deborah Archer", "J. Smith", "Mary Jo Van Dyke", "", "", ""]); }
+// A signed-out answer clears the screen and goes home; the caller never gets to draw it.
+{
+  const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("async function api("), seen = [];
+  const run = new Function("request", "app", "history", "location", "load", "let view = 'person', checked = true, opened = 'x', note = '';" + page.slice(from, page.indexOf("async function request(", from)) + "return { api, view: () => view };");
+  const ui = run(async (path) => (path === "state" ? { status: 401 } : path === "person" ? { status: 401, error: "signed out" } : { status: 200 }),
+    { replaceChildren: () => seen.push("cleared") }, { replaceState: () => seen.push("address") }, { pathname: "/hmail/" }, () => seen.push("load"));
+  assert.equal((await ui.api("state")).status, 401); assert.deepEqual(seen, []);
+  let drew = false; ui.api("person").then(() => (drew = true));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([seen, ui.view(), drew], [["cleared", "address", "load"], "home", false]);
+}
 console.log("script tests passed");
