@@ -86,4 +86,25 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
 { const old = props.KEY, said = []; g.console.log = (t) => said.push(t); g.setup(); g.newKeys();
   assert.notEqual(props.KEY, old); assert.equal(ask("state", undefined, old).status, 401);
   assert(!said.join().includes(old) && !said.join().includes(props.KEY) && !said.join().includes(props.TIMER_KEY), "keys are never printed"); }
+// Only what differs is sent: nothing the second time, and whoever is gone is named.
+{
+  const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("const Pharos = (() => {");
+  const { Pharos, mark, activation } = new Function(page.slice(from, page.indexOf("// ---- end of the pharos ----", from)) + "return { Pharos, mark, activation };")();
+  const all = ask("contacts").contacts, have = Object.fromEntries(all.map((c) => [c.email, mark(c)]));
+  assert.deepEqual(ask("contacts", { have }).contacts, []);
+  const less = ask("contacts", { have: { ...have, [all[0].email]: "stale", "left@x.org": "1" } });
+  assert.deepEqual([less.contacts.map((c) => c.email), less.gone], [[all[0].email], ["left@x.org"]]);
+  // The kept log: added to, read newest first, unreadable without the key, and any change to it shows.
+  const key = await Pharos.keyFrom("secret");
+  let log = await Pharos.append(new Uint8Array(), key, { meta: { n: 1 }, rows: { a: { v: 1 }, b: { v: 1 } } });
+  log = await Pharos.append(log, key, { meta: { n: 2 }, rows: { a: { v: 2 }, b: null } });
+  const out = await Pharos.fold(log, key);
+  assert.deepEqual([out.meta, [...out.rows], out.records], [{ n: 2 }, [["a", { v: 2 }]], 2]);
+  await assert.rejects(Pharos.fold(log, await Pharos.keyFrom("other")));
+  const bent = log.slice(); bent[20] ^= 1;
+  await assert.rejects(Pharos.fold(bent, key), /broken chain/);
+  await assert.rejects(Pharos.fold(log.slice(0, -3), key));
+  const now = Date.parse("2026-12-22T00:00:00Z");
+  assert(activation({ talks: 3, heard: "2026-12-01T00:00:00Z" }, now) > activation({ talks: 30, heard: "2023-01-01T00:00:00Z" }, now));
+}
 console.log("script tests passed");

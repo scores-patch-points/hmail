@@ -58,7 +58,7 @@ function locked_(f) { var lock = LockService.getScriptLock(); lock.waitLock(3000
 
 function route_(name, query, body) {
   if (name === 'state') return state_();
-  if (name === 'contacts') return contacts_();
+  if (name === 'contacts') return changes_(contacts_(), body.have);
   if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
   if (name === 'mail') return message_(String(query.uid || ''));
   if (name === 'history') return sync_(BUDGET);
@@ -222,6 +222,15 @@ function contacts_() {
     })
   };
 }
+// Only the rows whose mark differs from the one the website holds, and the addresses that are gone.
+function mark_(row) { var h = 2166136261, s = JSON.stringify(row); for (var i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); }
+function changes_(out, have) {
+  if (!have) return out;
+  var here = {};
+  out.contacts = out.contacts.filter(function (c) { here[c.email] = true; return have[c.email] !== mark_(c); });
+  out.gone = Object.keys(have).filter(function (e) { return !here[e]; });
+  return out;
+}
 function person_(email, before) {
   if (!/^[^\s"\\(){}<>]+@[^\s"\\(){}<>]+$/.test(email)) return { error: 'That is not an address.' };
   var me = me_(), all = [];
@@ -233,7 +242,13 @@ function person_(email, before) {
     });
   });
   all.sort(function (a, b) { return b.at.localeCompare(a.at); });
-  var book = contacts_(), c = book.contacts.filter(function (x) { return x.email.toLowerCase() === email; })[0];
+  var c = read_('Contacts').filter(function (x) { return x.email.toLowerCase() === email; })[0];
+  if (c) {
+    var traces = read_('Traces').filter(function (r) { return r.email === email; }), mine = {};
+    read_('Threads').forEach(function (r) { if (r.email === email) mine[r.thread] = r; });
+    var h = judge(traces, [c.email], Date.now()).get(c.email), m = measures_(mine)[email] || { talks: 0, heard: '', waiting: false };
+    c = { email: c.email, name: c.name, type: c.type, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting };
+  }
   return { email: email, contact: c ? { email: c.email, name: c.name, type: c.type, lists: c.lists } : null, state: c && c.health, why: c && c.why,
     talks: c ? c.talks : 0, heard: c ? c.heard : '', waiting: c ? c.waiting : false, sends: [], mail: all, total: all.length,
     // "before" is how many conversations have been shown; the website passes back the last one's number.
