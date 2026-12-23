@@ -350,3 +350,17 @@ console.log("do-not-email test passed");
   threads.splice(before);
 }
 console.log("came-back test passed");
+// When Gmail refuses one-at-a-time sends for the day, the rest go fifty to a message, hidden from each other.
+{
+  const many = Array.from({ length: 60 }, (_, i) => "p" + i + "@q.org");
+  const made = ask("draft", { subject: "Limit", text: "Hi", emails: many, approved: true, track: true });
+  const real = g.GmailApp.createDraft;
+  g.GmailApp.createDraft = (to, ...rest) => { if (to !== ME) throw new Error("Service invoked too many times for one day: premium gmail."); return real(to, ...rest); };
+  const before = outgoing.length, out = ask("send", { id: made.id });
+  g.GmailApp.createDraft = real;
+  assert.deepEqual([out.ok, out.sent, out.left], [true, 60, 0]);
+  const gone = outgoing.slice(before);
+  assert.deepEqual(gone.map((m) => m.bcc.split(",").length), [50, 10]);
+  assert(!gone[0].htmlBody.includes("?o="), "no tracking picture");
+}
+console.log("limit fallback test passed");
