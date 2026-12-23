@@ -292,8 +292,13 @@ console.log("preview test passed");
   assert(ask("state").blocked.includes("bye@t.org"));
   assert.equal(JSON.parse(g.doGet({ parameter: { u: mark, yes: "1", json: "1" } }).s).ok, true);
   assert.equal(JSON.parse(g.doGet({ parameter: { u: "m" + "0".repeat(32), yes: "1", json: "1" } }).s).ok, false);
-  assert.equal(ask("allow", { emails: "Bye@t.org" }).allowed, 1);
-  assert(!ask("state").blocked.includes("bye@t.org"), "put back");
+  assert.equal(JSON.parse(g.doGet({ parameter: { u: mark, json: "1" } }).s).off, true);
+  const write = (subject, date) => threads.push({ id: "rs" + date, messages: [{ ...msg("rs", "Bye <bye@t.org>", ME, date), getSubject: () => subject }] });
+  write("resubscribe", "2020-01-01"); ask("recheck", {});
+  assert(ask("state").blocked.includes("bye@t.org"), "an email from before they left does not count");
+  write("resubscribe", "2100-01-01"); ask("recheck", {});
+  assert(!ask("state").blocked.includes("bye@t.org"), "their own email puts them back");
+  threads.splice(-2);
   const key = props.KEY; visitor = ""; g.newKeys(); assert.equal(props.KEY, key);
 }
 console.log("unsubscribe test passed");
