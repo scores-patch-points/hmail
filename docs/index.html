@@ -963,8 +963,8 @@ function inboxView() {
     mailbox.error ? el("div", { class: "card note", role: "status" }, mailbox.error) : "",
     el("div", { class: "row tabs" }, tab(!mailbox.all, "Waiting on you" + (mailbox.threads ? " (" + mailbox.threads.filter(owed).length + ")" : ""), false), tab(mailbox.all, "Everything", true)),
     el("div", { class: "inbox" },
-      el("div", { class: "card mails" }, !mailbox.threads ? el("p", { class: "mute" }, "Reading your inbox…") : shown.length ? shown.map((t) => el("button", { type: "button", class: "mail" + (t.unread ? " unread" : ""), "aria-pressed": String(t.id === mailbox.open), onclick: () => openThread(t.id) },
-        el("b", {}, nameOf(t.who)), el("time", {}, shortDay(t.at)), el("span", {}, t.subject), el("small", { class: "mute" }, t.snippet))) : el("p", { class: "mute" }, "Nothing is waiting on you.")),
+      el("div", { class: "card mails" }, ...(!mailbox.threads ? [el("p", { class: "mute" }, "Reading your inbox…")] : shown.length ? shown.map((t) => el("button", { type: "button", class: "mail" + (t.unread ? " unread" : ""), "aria-pressed": String(t.id === mailbox.open), onclick: () => openThread(t.id) },
+        el("b", {}, nameOf(t.who)), el("time", {}, shortDay(t.at)), el("span", {}, t.subject), el("small", { class: "mute" }, t.snippet))) : [el("p", { class: "mute" }, "Nothing is waiting on you.")])),
       current ? conversation(current) : el("div", { class: "card" }, el("p", { class: "mute" }, "Choose a conversation."))));
 }
 function scriptHome(d) {
