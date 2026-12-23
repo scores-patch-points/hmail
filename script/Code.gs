@@ -506,14 +506,13 @@ function send_(id, code) {
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
 }
 // Each campaign is also kept as a file on a message in your own mail: what was written, who it went to, and when.
-// It is archived under the label "hmail data". A failure here never makes a send look failed.
+// It is marked read and archived with no label, so it stays out of the way and is not tidied up by mistake. A failure here never makes a send look failed.
 function record_(c, rows) {
   try {
     var data = { id: c.id, at: c.at, subject: c.subject, text: c.text, fromName: c.fromName,
       people: rows.filter(function (r) { return r.campaign === c.id; }).map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
     var file = Utilities.newBlob(JSON.stringify(data), 'application/json', 'hmail-campaign-' + c.id + '.json');
-    var thread = GmailApp.createDraft(me_(), 'hmail campaign record ' + c.id, 'The data for one campaign is attached.', { attachments: [file] }).send().getThread();
-    thread.addLabel(GmailApp.getUserLabelByName('hmail data') || GmailApp.createLabel('hmail data'));
+    var thread = GmailApp.createDraft(me_(), 'hmail record ' + c.id.slice(0, 8), 'hmail keeps the data for one campaign in the file on this message. Please do not delete it.', { attachments: [file] }).send().getThread();
     thread.markRead();
     thread.moveToArchive();
   } catch (e) { console.log('Campaign record not saved: ' + e); }
