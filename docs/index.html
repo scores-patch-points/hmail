@@ -101,7 +101,7 @@ button.brand{border:0;background:none;padding:4px 8px 4px 0;font-size:18px;font-
 .stats button.card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;font:inherit}.stats button.card b{font-size:28px}
 .switch{display:flex;gap:10px;align-items:center;margin:8px 0}.switch input{width:auto;margin:0}
 .side .switch{margin:4px 0;font-size:13px;overflow-wrap:anywhere}.side .switch small{margin-left:auto}
-header.account{gap:14px;align-items:baseline}header.account h1{flex:none;font-size:34px;font-weight:750;letter-spacing:-.035em;color:var(--accent)}header.account small{flex:1}#inbox{margin-top:22px}.pager{display:flex;gap:14px;align-items:center;justify-content:center;padding:12px}.pager button:disabled{opacity:.35;cursor:default}.gmail{display:grid;grid-template-columns:170px minmax(0,1fr);gap:16px;align-items:start}.gmail .side{position:sticky;top:12px}.mailsearch{width:100%;margin:0 0 10px;border-radius:999px;padding:11px 18px}.mails{padding:4px 0;overflow:hidden}
+header.account{gap:14px;align-items:baseline}header.account h1{flex:none;font-size:34px;font-weight:750;letter-spacing:-.035em;color:var(--accent)}header.account small{flex:1}.steps li{margin:10px 0}#inbox{margin-top:22px}.pager{display:flex;gap:14px;align-items:center;justify-content:center;padding:12px}.pager button:disabled{opacity:.35;cursor:default}.gmail{display:grid;grid-template-columns:170px minmax(0,1fr);gap:16px;align-items:start}.gmail .side{position:sticky;top:12px}.mailsearch{width:100%;margin:0 0 10px;border-radius:999px;padding:11px 18px}.mails{padding:4px 0;overflow:hidden}
 .mail{display:grid;grid-template-columns:190px minmax(0,1fr) auto;gap:14px;width:100%;text-align:left;justify-content:stretch;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 16px;font-weight:400;background:#f7f7f5}.mail:hover{box-shadow:0 1px 6px rgba(0,0,0,.14);position:relative;background:#f7f7f5}.mail>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mail>b{font-weight:400}.mail small{color:var(--mute);font-size:14px}.mail time{font-size:12.5px;color:var(--mute)}
 .mail.unread{background:var(--card)}.mail.unread>b,.mail.unread>span>span,.mail.unread time{font-weight:700;color:var(--ink)}.older{margin:6px auto;display:flex}
 .mailbar{display:flex;gap:6px;align-items:center;margin:-6px -6px 10px;flex-wrap:wrap}.letters h2{font-weight:500;font-size:21px}.letter{border-top:1px solid var(--line);padding:10px 0}.letterhead{display:flex;gap:12px;align-items:center;width:100%;text-align:left;border:0;padding:4px 0;font-weight:400;justify-content:flex-start;background:none}.letterhead .from{display:flex;flex-direction:column;flex:1;min-width:0}.letterhead small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.letterhead time{font-size:12px;color:var(--mute)}.letterbody{display:block;width:100%;border:0;background:#fff;color-scheme:light;min-height:60px;margin:8px 0}.reply{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}.reply textarea{border:0;width:100%;resize:vertical}
@@ -1136,24 +1136,23 @@ function accountsCard() {
   readRooms().then(() => names.forEach((n, at) => { n.textContent = letter.rooms.get(at)?.email || n.textContent; })).catch(() => {});
   const row = (a, i) => el("div", { class: "switch" }, icon("envelope-simple"), names.get(a.server),
     i ? button("x", "Remove", () => { localStorage.setItem("accounts", JSON.stringify(extras().filter((x) => x.server !== a.server))); letter.rooms.delete(a.server); profileView(); backup(); }, "plain") : el("small", { class: "mute" }, "this inbox"));
-  const copied = el("small", { class: "mute", role: "status" });
-  const copy = button("copy", "Copy the script", async () => {
-    const base = "https://raw.githubusercontent.com/scores-patch-points/hmail/main/script/";
-    try {
-      const parts = await Promise.all(["Code.gs", "health.gs"].map((f) => fetch(base + f).then((r) => { if (!r.ok) throw 0; return r.text(); })));
-      await navigator.clipboard.writeText(parts.join("\n"));
-      copied.textContent = "Copied.";
-    } catch { copied.textContent = "Could not copy it."; }
-  });
+  const copying = (label, what) => { const b = button("copy", label, async () => {
+    try { await navigator.clipboard.writeText(await what()); b.lastChild.textContent = " Copied"; }
+    catch { b.lastChild.textContent = " Could not copy"; }
+    setTimeout(() => { b.lastChild.textContent = " " + label; }, 2500);
+  }, "plain"); return b; };
+  const code = async () => (await Promise.all(["Code.gs", "health.gs"].map((f) => fetch("https://raw.githubusercontent.com/scores-patch-points/hmail/main/script/" + f).then((r) => { if (!r.ok) throw 0; return r.text(); })))).join("\n");
   return el("div", { class: "card" }, el("h2", {}, "Email accounts"), ...accounts().map(row),
     el("details", {}, el("summary", {}, "Add another Gmail or Workspace account"),
-      el("ol", {},
-        el("li", {}, "Sign in to Google as the account you are adding, then ", link("https://script.new", "arrow-square-out", "open a new script", "")),
-        el("li", {}, copy, " then paste it over what is there and save. ", copied),
-        el("li", {}, "Choose setup in the toolbar, press Run, and allow it."),
-        el("li", {}, "Deploy, New deployment, Web app. Execute as: me. Access: anyone."),
-        el("li", {}, "Open the web app address it gives you and press Continue. The account appears here.")),
-      el("p", { class: "mute" }, "An added account can send, including a share of one campaign. Its mail is not shown in the inbox on Home.")));
+      el("p", { class: "mute" }, "About two minutes, once for each account. Stay signed in to Google as the account you are adding."),
+      el("ol", { class: "steps" },
+        el("li", {}, link("https://script.new", "arrow-square-out", "Open a new Google Script", "")),
+        el("li", {}, copying("Copy the script", code), el("div", {}, "Click in the code, select all (Cmd+A, or Ctrl+A), paste (Cmd+V, or Ctrl+V), then save (Cmd+S, or Ctrl+S).")),
+        el("li", {}, "Press Deploy (top right), New deployment, the gear, Web app."),
+        el("li", {}, "Execute as: Me. Who has access: Anyone. Press Deploy."),
+        el("li", {}, "Press Authorize access and allow it. Google warns that it has not checked the app, because it is your own copy: choose Advanced, then Go to the project."),
+        el("li", {}, "Open the Web app address Google shows you, then press Continue to hmail. The account appears above.")),
+      el("p", { class: "mute" }, "Anyone can reach that address, but it answers only to the key made for you on your first visit. An added account can send, including a share of one campaign. Its mail is not shown in the inbox on Home.")));
 }
 function profileView() {
   const held = { account: accountName(), fromName: profile().fromName || "", signature: profile().signature || "" };

@@ -33,6 +33,8 @@ function secret_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(
 function doGet() {
   var who = Session.getActiveUser().getEmail().toLowerCase(), key = PropertiesService.getScriptProperties().getProperty('KEY');
   var id = (String(ScriptApp.getService().getUrl()).match(/\/s\/([\w-]+)\/exec$/) || [])[1];
+  // The owner's first visit does the setting up, so nothing has to be run from the editor.
+  if (who && who === me_() && !key) { setup(); key = PropertiesService.getScriptProperties().getProperty('KEY'); }
   if (!who || who !== me_() || !key || !id) return out_({ ok: true, hmail: true });
   var link = SITE + '#connect=' + encodeURIComponent('https://script.google.com/macros/s/' + id + '/exec') + '&key=' + key;
   // A business account needs its domain in the address, or a browser with several accounts cannot open it.
