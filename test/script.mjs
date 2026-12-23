@@ -6,7 +6,7 @@ const here = (p) => new URL("../" + p, import.meta.url);
 
 const books = {}, props = {};
 const sheet = () => { let rows = []; return {
-  getLastRow: () => rows.length,
+  getLastRow: () => rows.length, appendRow: (r) => rows.push(r.map(String)),
   getDataRange: () => ({ getValues: () => (rows.length ? rows.map((r) => [...r]) : [[""]]) }),
   getRange: (r, c, h, w) => ({ setNumberFormat() { return this; },
     setValues(v) { v.forEach((row, i) => (rows[r - 1 + i] = row.map((x) => String(x).replace(/^'/, "")))); },
@@ -222,3 +222,28 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.equal(triggers.length, 0);
 }
 console.log("script tests passed");
+
+// Tracked mail goes one to a person with a picture of its own; an open is counted once; a daily batch waits for the timer.
+{
+  const before = outgoing.length, home = "https://script.google.com/a/macros/example.org/s/AKtrack/exec";
+  const people = ["a@t.org", "b@t.org", "c@t.org"];
+  const made = ask("draft", { subject: "Hello", text: "See [the form](https://example.org/f) <now>\n* one", emails: people, approved: true, track: true, per: 2, home });
+  const r = ask("send", { id: made.id });
+  assert.deepEqual([r.sent, r.left, r.capped, r.carries], [2, 1, true, true]);
+  const mail = outgoing.slice(before);
+  assert.deepEqual(mail.map((m) => [m.to, m.bcc]), [["a@t.org", undefined], ["b@t.org", undefined]]);
+  assert.match(mail[0].htmlBody, /<a href="https:\/\/example\.org\/f">the form<\/a> &lt;now&gt;<br>\u2022 one/);
+  assert.match(mail[0].body, /the form \(https:\/\/example\.org\/f\)/);
+  const marks = mail.map((m) => m.htmlBody.match(/AKtrack\/exec\?o=(m[0-9a-f]{32})/)[1]);
+  assert(mail[0].htmlBody.includes("https://script.google.com/macros/s/AKtrack/exec"), "the public address, not the business one");
+  assert.notEqual(marks[0], marks[1]);
+  const mine = () => ask("outbox").campaigns.find((c) => c.id === made.id);
+  assert.equal(mine().people.filter((x) => x.opened).length, 0);
+  g.doGet({ parameter: { o: marks[0] } }); g.doGet({ parameter: { o: marks[0] } }); g.doGet({ parameter: { o: "=junk" } });
+  assert.deepEqual(mine().people.map((x) => !!x.opened), [true, false, false]);
+  assert.deepEqual([mine().status, mine().per], ["scheduled", 2]);
+  g.runDue(); // still within the day: nothing more goes
+  assert.equal(outgoing.length, before + 2);
+  assert.equal(ask("cancel", { id: made.id }).ok, true);
+}
+console.log("tracking tests passed");

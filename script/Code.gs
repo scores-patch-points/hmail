@@ -5,8 +5,9 @@ var SHEETS = {
   Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
   Traces: ['email', 'kind', 'at'],
   Threads: ['thread', 'email', 'mine', 'theirs'],
-  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when'],
-  Sends: ['campaign', 'email', 'status', 'at'],
+  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per'],
+  Sends: ['campaign', 'email', 'status', 'at', 'mark'],
+  Opens: ['mark', 'at'],
   Kept: ['part']
 };
 var BUDGET = 25000; // a request from the website stays short; the next one carries on
@@ -30,7 +31,13 @@ function secret_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(
 
 // Only you, signed in to Google, get the Connect button. It carries the key to the website after the #, so it is
 // never shown, typed or copied, and no server receives it. Everyone else is told nothing.
-function doGet() {
+// The unseen picture in a tracked message asks for this address when the message is opened. Anyone may ask; all it can do is add a line.
+function opened_(mark) {
+  if (/^m[0-9a-f]{32}$/.test(mark)) tab_('Opens').appendRow([mark, 't' + new Date().toISOString()]);
+  return ContentService.createTextOutput('');
+}
+function doGet(e) {
+  if (e && e.parameter && e.parameter.o) return opened_(String(e.parameter.o));
   var who = Session.getActiveUser().getEmail().toLowerCase(), key = PropertiesService.getScriptProperties().getProperty('KEY');
   var id = (String(ScriptApp.getService().getUrl()).match(/\/s\/([\w-]+)\/exec$/) || [])[1];
   // The owner's first visit does the setting up, so nothing has to be run from the editor.
@@ -477,18 +484,32 @@ function draft_(body) {
   if (!subject || !text.trim()) return { error: 'Give a subject and a message.' };
   var signature = profile_().signature;
   if (signature) text = text + '\n\n' + signature;
+  // The address opens are reported to: the public form of this web app's own address.
+  var here = (String(body.home || '').match(/^https:\/\/script\.google\.com\/(?:a\/macros\/[\w.-]+|macros)\/s\/([\w-]+)\/exec$/) || [])[1];
+  if (here) PropertiesService.getScriptProperties().setProperty('HOME', 'https://script.google.com/macros/s/' + here + '/exec');
+  var per = Math.max(0, Math.floor(Number(body.per) || 0));
+  var track = body.track && PropertiesService.getScriptProperties().getProperty('HOME') ? 'yes' : '';
   unsubscribed_();
   var no = stopped_(), seen = {}, to = [];
   (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !seen[e]) { seen[e] = true; to.push(e); } });
   if (!to.length) return { error: 'Nobody on that list can be written to.' };
   var id = Utilities.getUuid(), code = body.approved ? '' : String(100000 + Math.floor(Math.random() * 900000)), at = new Date().toISOString();
   if (code) GmailApp.createDraft(me_(), '[Review] ' + subject, 'NOT SENT YET. This goes to ' + to.length + ' people after you type the code ' + code + ' into hmail.\n\n----------\n\n' + text + footer_());
-  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved' });
+  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved', track: track, per: per || '' });
   write_('Campaigns', campaigns);
   write_('Sends', read_('Sends').concat(to.map(function (e) { return { campaign: id, email: e, status: 'queued', at: '' }; })));
   return { ok: true, id: id, count: to.length, skipped: (body.emails || []).length - to.length };
 }
-// Fifty to a message, hidden from each other. A row is marked before its mail goes, so a failed run cannot send it twice.
+// Words may carry links as [name](https://address). Lines starting with * or - are shown as bullets.
+var LINK = /\[\s*([^\]\n]+?)\s*\]\((https?:\/\/[^\s)"<>]+)\)/g;
+function plain_(text) { return String(text).replace(LINK, '$1 ($2)').replace(/^[ \t]*[*-][ \t]+/gm, '\u2022 '); }
+function html_(text, mark) {
+  var safe = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    .replace(LINK, '<a href="$2">$1</a>').replace(/^[ \t]*[*-][ \t]+/gm, '\u2022 ').replace(/\r?\n/g, '<br>');
+  return '<div dir="ltr">' + safe + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
+}
+// Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.
+// A row is marked before its mail goes, so a failed run cannot send it twice.
 function send_(id, code) {
   var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
   if (!c) return { error: 'That campaign is gone.' };
@@ -499,17 +520,29 @@ function send_(id, code) {
   }
   unsubscribed_();
   var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, room = cap_() - today_();
+  if (Number(c.per)) {
+    var since = new Date(Date.now() - 864e5).toISOString();
+    room = Math.min(room, Number(c.per) - rows.filter(function (r) { return r.campaign === id && r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length);
+  }
   var waiting = rows.filter(function (r) { return r.campaign === id && r.status === 'queued'; });
   waiting.forEach(function (r) { if (no[r.email]) r.status = 'skipped'; });
   waiting = waiting.filter(function (r) { return r.status === 'queued'; });
   while (waiting.length && room > 0 && Date.now() - started < BUDGET) {
-    var batch = waiting.splice(0, Math.min(50, room)), now = new Date().toISOString();
-    batch.forEach(function (r) { r.status = 'sending'; r.at = now; }); write_('Sends', rows);
+    var batch = waiting.splice(0, Math.min(c.track ? 10 : 50, room)), now = new Date().toISOString(), at = 0;
+    batch.forEach(function (r) { r.status = 'sending'; r.at = now; if (c.track) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); write_('Sends', rows);
     try {
-      GmailApp.sendEmail(me_(), c.subject, c.text + footer_(), { bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
-      batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
+      if (c.track) for (; at < batch.length; at++) {
+        GmailApp.sendEmail(batch[at].email, c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), batch[at].mark), name: c.fromName || undefined });
+        batch[at].status = 'sent'; sent++; room--;
+      } else {
+        GmailApp.sendEmail(me_(), c.subject, plain_(c.text + footer_()), { htmlBody: html_(c.text + footer_(), ''), bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
+        batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
+      }
     } catch (e) {
-      batch.forEach(function (r) { r.status = 'unsure'; }); write_('Sends', rows);
+      // The one in hand may or may not have gone. Those after it certainly did not, and wait.
+      batch.forEach(function (r, i) { if (r.status === 'sending') { r.status = c.track && i > at ? 'queued' : 'unsure'; if (r.status === 'queued') r.at = ''; } });
+      write_('Sends', rows);
+      finish_(id, 'approved');
       record_(c, rows);
       return { error: 'Gmail stopped the send: ' + String(e.message || e) + '. Check Sent before trying again.' };
     }
@@ -517,7 +550,16 @@ function send_(id, code) {
   }
   write_('Sends', rows);
   if (sent && (!waiting.length || room <= 0)) record_(c, rows);
-  return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
+  // Whatever is left is handed to the timer, which carries on batch after batch with no browser open.
+  var by = 'you';
+  if (waiting.length) {
+    try {
+      timer_(true); by = 'timer';
+      campaigns.forEach(function (x) { if (x.id === id) { x.status = 'scheduled'; x.when = x.when || new Date().toISOString(); } });
+      write_('Campaigns', campaigns);
+    } catch (e) { console.log('No timer: ' + e); }
+  } else finish_(id, 'done');
+  return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0, carries: by === 'timer' };
 }
 // ---- scheduled sends ----
 // A timer in your own Google account wakes every five minutes while anything is waiting, so no browser has to be open.
@@ -559,7 +601,7 @@ function runDue() {
     var started = Date.now();
     read_('Campaigns').filter(function (c) { return c.status === 'scheduled' && new Date(c.when).getTime() <= Date.now(); }).forEach(function (c) {
       var r;
-      do { r = send_(c.id, ''); } while (r.ok && r.left && !r.capped && r.sent && Date.now() - started < 240000);
+      do { r = send_(c.id, ''); } while (r.ok && r.left && !r.capped && r.sent && Date.now() - started < 150000);
       // After a refusal from Gmail it is left for you to look at, never tried again by itself.
       if (r.error) finish_(c.id, 'approved'); else if (!r.left) finish_(c.id, 'done');
     });
@@ -624,10 +666,12 @@ function setProfile_(body) {
   return { ok: true, profile: next };
 }
 function outbox_() {
-  var rows = read_('Sends');
+  var rows = read_('Sends'), opens = {};
+  read_('Opens').forEach(function (o) { var at = o.at.replace(/^t/, ''); if (!opens[o.mark] || at < opens[o.mark]) opens[o.mark] = at; });
   return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
     var mine = rows.filter(function (r) { return r.campaign === c.id; });
-    return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, status: c.status, people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
+    return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, status: c.status, track: !!c.track, per: Number(c.per) || 0,
+      people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at, opened: (r.mark && opens[r.mark]) || '' }; }) };
   }) };
 }
 
