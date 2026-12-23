@@ -81,6 +81,7 @@ assert.equal(ask("contacts").contacts.find((c) => c.email === "bob@agency.gov").
 // The Connect button, and with it the key, is for the owner alone; new keys shut the old ones out.
 for (visitor of ["", "stranger@example.org"]) assert(!g.doGet().html && !g.doGet().s.includes(props.KEY), "no key for " + visitor);
 visitor = ME;
+assert(g.doGet().html.includes("&home=" + encodeURIComponent("https://script.google.com/a/macros/" + ME.split("@")[1] + "/s/x/exec")));
 assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(encodeURIComponent("/macros/s/x/exec")));
 { const old = props.KEY, said = []; g.console.log = (t) => said.push(t); g.setup(); g.newKeys();
   assert.notEqual(props.KEY, old); assert.equal(ask("state", undefined, old).status, 401);

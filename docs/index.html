@@ -113,6 +113,7 @@ const el = (tag, attrs = {}, ...kids) => {
 const icon = (name) => el("i", { class: "ph ph-" + name, "aria-hidden": "true" });
 const button = (name, label, onclick, cls = "") => el("button", { type: "button", class: cls, onclick }, icon(name), label);
 // Served by the mailer itself, the server is this address; served from GitHub, the person types theirs.
+if (location.hostname === "hyphae.social") location.replace("https://scores-patch-points.github.io/hmail/" + location.hash);
 const hosted = !!window.MAILER_PAGE; // set in the copy the mailer serves; false on the public site
 let server = hosted ? "" : localStorage.getItem("server") || "";
 // A Google Script of your own: the key travels in the request, as plain text so the browser sends it straight.
@@ -196,75 +197,22 @@ const HELPER = window.HELPER || "https://hmail-setup.fragrant-deposit.workers.de
 const PIPE = window.PIPE || "wss://pipe.hyphae.social/";
 const helper = async (path, body) => (await fetch(HELPER + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) })).json();
 
-// The website's first screen: sign in with email and app password. The mailer is found by email.
-function connectCard() {
-  const url = el("input", { type: "url", placeholder: "https://script.google.com/macros/s/…/exec", "aria-label": "Script address" }), key = el("input", { type: "password", placeholder: "Your key", "aria-label": "Your key", autocomplete: "off" }), out = el("p", { class: "mute", role: "alert" });
-  return el("div", { class: "card" }, el("h2", {}, icon("google-logo"), " Use my Google Script"), url, key,
-    el("div", { class: "row" }, button("plugs-connected", "Connect", () => { connect(url.value, key.value); if (!isScript()) return (out.textContent = "That address should end in /exec."); view = "contacts"; load(); }, "primary")), out);
-}
+// The website's one sign-in is Google's own. The script's page knows whose it is and sends you back connected;
+// this browser remembers the address, so after the first time it is a single button.
+const SCRIPT = /^https:\/\/script\.google\.com\/.+\/exec$/;
 function start(message) {
   clearTimeout(timer);
-  const known = localStorage.getItem("email") || "";
-  const who = el("input", { type: "email", autocomplete: "username", required: "", value: known });
-  const password = el("input", { type: "password", autocomplete: "current-password", required: "" });
-  const status = el("p", { role: "alert" }, message || "");
-  const address = el("input", { type: "url", placeholder: "https://hmail.yourname.workers.dev" });
-  const addressBox = el("div", {}, el("label", {}, "No mailer found for this email. If you have one, paste its address once", address));
-  addressBox.hidden = true;
-  const signIn = el("form", { class: "card login" }, el("h2", {}, icon("lock-key"), " Sign in"),
-    el("label", {}, "Email", who), el("label", {}, "Google app password", password), addressBox,
-    el("button", { class: "primary" }, icon("sign-in"), "Sign in"), status,
-    el("p", { class: "row" }, link("https://myaccount.google.com/apppasswords", "key", "Get an app password")));
-  signIn.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const mail = who.value.trim().toLowerCase();
-    status.textContent = "Finding your mailer...";
-    try {
-      const found = (await helper("/find", { email: mail }).catch(() => ({}))).url;
-      let target = address.value.trim() || found || (mail === known ? server : "");
-      if (!target) { addressBox.hidden = false; return (status.textContent = "Paste your mailer's address."); }
-      const url = new URL(target);
-      if (url.protocol !== "https:" && url.hostname !== "localhost") return (status.textContent = "The address must start with https.");
-      server = url.origin;
-      status.textContent = "Checking with Google...";
-      const r = await api("login", { email: mail, password: password.value });
-      if (!r.ok) return (status.textContent = r.error);
-      localStorage.setItem("server", server);
-      localStorage.setItem("email", mail);
-      // Remember it for this email, so any other browser only needs the sign-in.
-      if (server !== found) await helper("/register", { email: mail, password: password.value, url: server }).catch(() => {});
-      load();
-    } catch { addressBox.hidden = false; status.textContent = "Could not reach your mailer."; }
-  });
-  // New here: one button, using the email typed above. Pressing it is the acceptance stated under it.
-  const out = el("p", { role: "status" });
-  const go = button("magic-wand", "New here? Make my mailer", async () => {
-    if (!who.value || !who.checkValidity()) { who.focus(); return (out.textContent = "Type your email above first."); }
-    const mail = who.value.trim().toLowerCase();
-    go.disabled = true;
-    try {
-      // Someone who already has a mailer is asked to sign in, not given a second one.
-      if ((await helper("/find", { email: mail }).catch(() => ({}))).url || (mail === known && server)) { password.focus(); go.disabled = false; return (out.textContent = "You already have a mailer. Sign in above."); }
-      out.textContent = "Connecting...";
-      const { carrier, makeMailer } = await import("./make.mjs");
-      const { default: files } = await import("./bundle.mjs");
-      const made = await makeMailer({ email: mail, accept: true, files, solve, fetcher: await carrier(PIPE), progress: (t) => (out.textContent = t) });
-      server = made.url;
-      localStorage.setItem("server", server);
-      localStorage.setItem("email", mail);
-      claimStep(made);
-    } catch (err) {
-      out.textContent = err.message || String(err);
-      if (err.claim) out.after(link(err.claim, "key", "Claim the account anyway"));
-      go.disabled = false;
-    }
-  });
-  const make = el("div", { class: "card login" }, go,
-    el("p", { class: "mute" }, "Making one accepts Cloudflare's ", el("a", { href: "https://www.cloudflare.com/terms/", target: "_blank", rel: "noreferrer" }, "Terms"), " and ", el("a", { href: "https://www.cloudflare.com/privacypolicy/", target: "_blank", rel: "noreferrer" }, "Privacy Policy")), out);
-  make.hidden = true;
-  // The button shows only while the pipe it needs is answering.
-  fetch(PIPE.replace(/^ws/, "http") + "health").then((r) => { make.hidden = !r.ok; }).catch(() => {});
-  app.replaceChildren(el("header", {}, el("h1", {}, wordmark())), connectCard(), signIn, make);
+  const home = localStorage.getItem("home") || (isScript() ? server : "");
+  const address = el("input", { type: "url", placeholder: "https://script.google.com/macros/s/…/exec", "aria-label": "Your script's web address" });
+  const status = el("p", { class: "mute", role: "alert" }, message || "");
+  app.replaceChildren(el("header", {}, el("h1", {}, wordmark())), el("div", { class: "card login" },
+    home ? "" : el("label", {}, "First time on this browser: your script's web address", address),
+    el("div", { class: "row" }, button("google-logo", "Sign in with Google", () => {
+      const to = home || address.value.trim();
+      if (!SCRIPT.test(to)) return (status.textContent = "Paste the address that ends in /exec.");
+      sessionStorage.setItem("signing", "1");
+      location.href = to;
+    }, "primary")), status));
 }
 
 function claimStep(made) {
@@ -770,7 +718,7 @@ async function load() {
   if (!hosted && !server) return start();
   let s;
   try { s = await api("state"); } catch { return hosted ? undefined : start("Could not reach your mailer."); }
-  if (s.status === 401) return hosted ? login(s.sender) : start(isScript() ? "That key was not accepted." : undefined);
+  if (s.status === 401) return hosted ? login(s.sender) : start(isScript() && localStorage.getItem("token:" + server) ? "Please sign in again." : undefined);
   if (s.status === 503) return page([["Unavailable"]], el("div", { class: "card" }, s.error));
   // Once each time the app opens, without holding up the screen.
   if (!checked) {
@@ -799,7 +747,13 @@ function connect(url, key) { server = url.trim(); localStorage.setItem("server",
 if (!hosted && location.hash.startsWith("#connect=")) {
   const q = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
-  if (q.get("connect") && q.get("key") && confirm("Connect hmail to this script?\n" + q.get("connect"))) connect(q.get("connect"), q.get("key"));
+  // Asked for from this tab, it is taken as it is; a link from anywhere else has to be agreed to.
+  const asked = sessionStorage.getItem("signing");
+  sessionStorage.removeItem("signing");
+  if (q.get("connect") && q.get("key") && (asked || confirm("Connect hmail to this script?\n" + q.get("connect")))) {
+    connect(q.get("connect"), q.get("key"));
+    if (SCRIPT.test(q.get("home") || "")) localStorage.setItem("home", q.get("home"));
+  }
 }
 readAddress();
 load();

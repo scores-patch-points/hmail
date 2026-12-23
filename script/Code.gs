@@ -32,8 +32,11 @@ function doGet() {
   var id = (String(ScriptApp.getService().getUrl()).match(/\/s\/([\w-]+)\/exec$/) || [])[1];
   if (!who || who !== me_() || !key || !id) return out_({ ok: true, hmail: true });
   var link = SITE + '#connect=' + encodeURIComponent('https://script.google.com/macros/s/' + id + '/exec') + '&key=' + key;
-  return HtmlService.createHtmlOutput('<body style="font:16px system-ui;text-align:center;padding:4em"><h2>Connect hmail to this script</h2>' +
-    '<a href="' + link + '" target="_top" style="display:inline-block;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border-radius:8px;text-decoration:none">Connect</a></body>').setTitle('Connect hmail');
+  // A business account needs its domain in the address, or a browser with several accounts cannot open it.
+  var domain = who.split('@')[1], home = 'https://script.google.com' + (/^(gmail|googlemail)\.com$/.test(domain) ? '/macros' : '/a/macros/' + domain) + '/s/' + id + '/exec';
+  link += '&home=' + encodeURIComponent(home);
+  return HtmlService.createHtmlOutput('<body style="font:16px system-ui;text-align:center;padding:4em"><h2>Signed in as ' + who.replace(/[<>&"]/g, '') + '</h2>' +
+    '<a href="' + link + '" target="_top" style="display:inline-block;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border-radius:8px;text-decoration:none">Continue to hmail</a></body>').setTitle('hmail');
 }
 function doPost(e) {
   var p = PropertiesService.getScriptProperties(), ask;
