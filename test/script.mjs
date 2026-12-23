@@ -132,6 +132,7 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   const inbox = ask("inbox").threads;
   assert.deepEqual(inbox.map((t) => [t.id, t.waiting]), [["t1", true], ["t2", true], ["t3", true]]);
   assert.equal(inbox[0].email, "ann@agency.gov");
+  assert.deepEqual(inbox.map((t) => t.auto), [false, false, true]);
   assert.equal(ask("thread?id=t1").messages[0].out, true);
   assert.equal(ask("reply", { id: "t1", text: " " }).error, "Write something first.");
   assert.equal(ask("reply", { id: "t1", text: "On our way." }).ok, true);

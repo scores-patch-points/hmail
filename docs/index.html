@@ -917,7 +917,7 @@ async function ahead() {
 // ---- the inbox ----
 const mailbox = { threads: null, open: "", all: false, read: new Map(), drafts: new Map(), loading: false, at: 0, error: "", more: false, next: 0, scroll: 0 };
 const marketer = (email) => { const c = store && seen().contacts.find((x) => x.email.toLowerCase() === email); const d = email.split("@")[1] || ""; return c ? c.type === "Marketing" : SELLERS.test(d) || ROBOT.test(email); };
-const owed = (t) => t.waiting && !marketer(t.email);
+const owed = (t) => t.waiting && !t.auto && !marketer(t.email);
 const nameOf = (who) => who.replace(/<[^>]*>/g, "").replace(/"/g, "").trim() || who.replace(/[<>]/g, "");
 // A screenful at a time: the newest first, older ones as you reach the bottom.
 async function readInbox(older) {
