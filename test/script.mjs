@@ -292,6 +292,8 @@ console.log("preview test passed");
   assert(ask("state").blocked.includes("bye@t.org"));
   assert.equal(JSON.parse(g.doGet({ parameter: { u: mark, yes: "1", json: "1" } }).s).ok, true);
   assert.equal(JSON.parse(g.doGet({ parameter: { u: "m" + "0".repeat(32), yes: "1", json: "1" } }).s).ok, false);
+  assert.equal(ask("allow", { emails: "Bye@t.org" }).allowed, 1);
+  assert(!ask("state").blocked.includes("bye@t.org"), "put back");
   const key = props.KEY; visitor = ""; g.newKeys(); assert.equal(props.KEY, key);
 }
 console.log("unsubscribe test passed");
