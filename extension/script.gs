@@ -99,7 +99,10 @@ function route_(name, query, body) {
   if (name === 'import') return import_(String(body.text || ''), String(body.source || '').slice(0, 160));
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
   if (name === 'block') return block_(String(body.emails || ''), !!body.remove);
-  if (name === 'watch') { keepWatching_(); watch_(); return { ok: true, cleared: clear_() }; }
+  if (name === 'watch') {
+    if (!sending_()) { stopWatching_(); return { ok: true, idle: true }; }
+    keepWatching_(true); watch_(); return { ok: true, cleared: clear_() };
+  }
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
   if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
@@ -714,6 +717,7 @@ function send_(id, code) {
     }
     patch_('Sends', rows, batch);
   }
+  if (sent) keepWatching_();
   // Whatever is left is handed to the timer, which carries on batch after batch with no browser open.
   var by = 'you';
   if (waiting.length) {
@@ -891,12 +895,27 @@ function recipients_(query) {
 
 // ---- what came back ----
 // Bounces take an address off the list. Automatic replies are told apart from people answering, and neither from an open.
-/** A timer of its own, so this goes on with no browser open. */
-function watch() { locked_(watch_); clear_(); }
-function keepWatching_() {
+// This runs only while mail is going out, and for three days after, since failures and auto-replies trail in.
+/** When the current send began, or 0 if nothing is going out. */
+function sending_() {
+  var lately = new Date(Date.now() - 3 * 864e5).toISOString(), ids = {}, from = 0;
+  read_('Campaigns').forEach(function (c) { if (c.status === 'scheduled') ids[c.id] = true; });
+  read_('Sends').forEach(function (r) { if (r.status === 'sent' && r.at > lately) ids[r.campaign] = true; });
+  read_('Campaigns').forEach(function (c) { if (ids[c.id] && (!from || Date.parse(c.at) < from)) from = Date.parse(c.at); });
+  return from;
+}
+/** A timer of its own, so this goes on with no browser open. It takes itself away when the send is over. */
+function watch() {
+  if (!sending_()) return stopWatching_();
+  locked_(watch_); clear_();
+}
+function watchers_() { return ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'watch'; }); }
+function stopWatching_() { watchers_().forEach(function (t) { ScriptApp.deleteTrigger(t); }); }
+// A timer keeps running the version that made it, so "afresh" replaces one. Without it, a running timer's clock is left alone.
+function keepWatching_(afresh) {
   try {
-    ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'watch') ScriptApp.deleteTrigger(t); });
-    ScriptApp.newTrigger('watch').timeBased().everyMinutes(5).create();
+    if (afresh) stopWatching_();
+    if (!watchers_().length) ScriptApp.newTrigger('watch').timeBased().everyMinutes(5).create();
   } catch (e) { console.log('No timer for replies: ' + e); }
 }
 function automatic_(m) {
@@ -950,7 +969,8 @@ function watch_() {
 // nothing is deleted, and a conversation a person has written in stays where it is.
 var CLEARED = 'hmail/bounces and auto-replies';
 function clear_() {
-  var me = me_(), started = Date.now(), moved = 0, label = null;
+  var p = PropertiesService.getScriptProperties(), me = me_(), started = Date.now(), moved = 0, label = null, whole = true;
+  var since = p.getProperty('SWEPT') ? ' after:' + Math.floor(sending_() / 1000) : '';
   var noise = function (m) {
     var from = addresses_(m.getFrom()).pop() || '';
     return from === me || /^(mailer-daemon|postmaster)@/.test(from) || automatic_(m);
@@ -963,7 +983,7 @@ function clear_() {
   queries.forEach(function (q) {
     // What stays is stepped over; what goes leaves the search, so the next page starts where the kept ones end.
     for (var kept = 0; Date.now() - started < 240000;) {
-      var threads = GmailApp.search('in:inbox ' + q, kept, 100);
+      var threads = GmailApp.search('in:inbox ' + q + since, kept, 100);
       if (!threads.length) return;
       var messages = GmailApp.getMessagesForThreads(threads);
       var away = threads.filter(function (t, i) { return messages[i].every(noise); });
@@ -976,7 +996,9 @@ function clear_() {
       kept += threads.length - away.length;
       if (threads.length < 100) return;
     }
+    whole = false;
   });
+  if (whole) p.setProperty('SWEPT', '1');
   return moved;
 }
 // For each address, when something last came back and of what sort.

@@ -216,7 +216,7 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   const one = make(), two = make();
   assert.equal(ask("schedule", { id: one, when: soon }).ok, true);
   assert.equal(ask("schedule", { id: two, when: soon }).ok, true);
-  assert.equal(triggers.length, 1);
+  assert.equal(triggers.filter((t) => t.getHandlerFunction() === "runDue").length, 1);
   g.runDue(); assert.equal(outgoing.length, before);
   assert.equal(ask("cancel", { id: two }).ok, true);
   assert.match(ask("send", { id: two }).error, /cancelled/);
@@ -225,7 +225,7 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   g.Date = Date;
   assert.equal(outgoing.length, before + 1);
   assert.equal(ask("outbox").campaigns.find((c) => c.id === one).status, "done");
-  assert.equal(triggers.length, 0);
+  assert.equal(triggers.filter((t) => t.getHandlerFunction() === "runDue").length, 0);
 }
 console.log("script tests passed");
 
@@ -338,9 +338,8 @@ console.log("do-not-email test passed");
   back("mailer-daemon@googlemail.com", "Delivery Status Notification", { raw: "Final-Recipient: rfc822; dead@t.org\r\nStatus: 5.1.1\r\n" });
   back("away@t.org", "Automatic reply: Winter news", { "Auto-Submitted": "auto-replied" });
   back("Keen <keen@t.org>", "Re: Winter news");
-  const had = triggers.length;
   assert.equal(ask("watch", {}).ok, true);
-  assert.equal(triggers.length, had + 1);
+  assert.equal(triggers.filter((t) => t.getHandlerFunction() === "watch").length, 1, "on while sending, and only one");
   const c = ask("outbox").campaigns.find((x) => x.id === made.id);
   assert.deepEqual([c.sent, c.bounced, c.ooo, c.replied, c.opened], [4, 1, 1, 1, 0]);
   assert.deepEqual(ask("recipients?id=" + made.id + "&from=0&show=ooo&q=").rows.map((x) => x.email), ["away@t.org"]);
