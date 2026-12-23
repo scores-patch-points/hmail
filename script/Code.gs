@@ -100,8 +100,9 @@ function route_(name, query, body) {
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
   if (name === 'block') return block_(String(body.emails || ''), !!body.remove);
   if (name === 'watch') {
-    if (!sending_()) { stopWatching_(); return { ok: true, idle: true }; }
-    keepWatching_(true); watch_(); return { ok: true, cleared: clear_() };
+    var now = sending_();
+    if (!now.pace) { stopWatching_(); return { ok: true, idle: true }; }
+    keepWatching_(now.pace, true); watch_(); return { ok: true, cleared: clear_() };
   }
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
@@ -717,7 +718,7 @@ function send_(id, code) {
     }
     patch_('Sends', rows, batch);
   }
-  if (sent) keepWatching_();
+  if (sent) keepWatching_('often');
   // Whatever is left is handed to the timer, which carries on batch after batch with no browser open.
   var by = 'you';
   if (waiting.length) {
@@ -895,27 +896,37 @@ function recipients_(query) {
 
 // ---- what came back ----
 // Bounces take an address off the list. Automatic replies are told apart from people answering, and neither from an open.
-// This runs only while mail is going out, and for three days after, since failures and auto-replies trail in.
-/** When the current send began, or 0 if nothing is going out. */
+// Every five minutes while mail is going out and for a day after; then once a day for late failures, for two weeks; then off.
+/** pace is 'often', 'daily' or '' for off. from is when the send being followed began. */
 function sending_() {
-  var lately = new Date(Date.now() - 3 * 864e5).toISOString(), ids = {}, from = 0;
-  read_('Campaigns').forEach(function (c) { if (c.status === 'scheduled') ids[c.id] = true; });
-  read_('Sends').forEach(function (r) { if (r.status === 'sent' && r.at > lately) ids[r.campaign] = true; });
-  read_('Campaigns').forEach(function (c) { if (ids[c.id] && (!from || Date.parse(c.at) < from)) from = Date.parse(c.at); });
-  return from;
+  var now = Date.now(), lately = new Date(now - 14 * 864e5).toISOString(), ids = {}, from = 0, last = '', queued = false;
+  var campaigns = read_('Campaigns');
+  campaigns.forEach(function (c) { if (c.status === 'scheduled') { ids[c.id] = true; queued = true; } });
+  read_('Sends').forEach(function (r) { if (r.status === 'sent' && r.at > lately) { ids[r.campaign] = true; if (r.at > last) last = r.at; } });
+  campaigns.forEach(function (c) { if (ids[c.id] && (!from || Date.parse(c.at) < from)) from = Date.parse(c.at); });
+  return { from: from, pace: queued || (last && now - Date.parse(last) < 864e5) ? 'often' : last ? 'daily' : '' };
 }
-/** A timer of its own, so this goes on with no browser open. It takes itself away when the send is over. */
+/** A timer of its own, so this goes on with no browser open. It slows, then takes itself away. */
 function watch() {
-  if (!sending_()) return stopWatching_();
+  var now = sending_();
+  if (!now.pace) return stopWatching_();
+  keepWatching_(now.pace);
   locked_(watch_); clear_();
 }
 function watchers_() { return ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'watch'; }); }
-function stopWatching_() { watchers_().forEach(function (t) { ScriptApp.deleteTrigger(t); }); }
-// A timer keeps running the version that made it, so "afresh" replaces one. Without it, a running timer's clock is left alone.
-function keepWatching_(afresh) {
+function stopWatching_() {
+  watchers_().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  PropertiesService.getScriptProperties().deleteProperty('PACE');
+}
+// A timer keeps running the version that made it, so "afresh" replaces one. Otherwise its clock is left alone.
+function keepWatching_(pace, afresh) {
   try {
-    if (afresh) stopWatching_();
-    if (!watchers_().length) ScriptApp.newTrigger('watch').timeBased().everyMinutes(5).create();
+    var p = PropertiesService.getScriptProperties();
+    if (!afresh && p.getProperty('PACE') === pace && watchers_().length) return;
+    stopWatching_();
+    var timer = ScriptApp.newTrigger('watch').timeBased();
+    (pace === 'daily' ? timer.everyDays(1) : timer.everyMinutes(5)).create();
+    p.setProperty('PACE', pace);
   } catch (e) { console.log('No timer for replies: ' + e); }
 }
 function automatic_(m) {
@@ -970,7 +981,7 @@ function watch_() {
 var CLEARED = 'hmail/bounces and auto-replies';
 function clear_() {
   var p = PropertiesService.getScriptProperties(), me = me_(), started = Date.now(), moved = 0, label = null, whole = true;
-  var since = p.getProperty('SWEPT') ? ' after:' + Math.floor(sending_() / 1000) : '';
+  var since = p.getProperty('SWEPT') ? ' after:' + Math.floor(sending_().from / 1000) : '';
   var noise = function (m) {
     var from = addresses_(m.getFrom()).pop() || '';
     return from === me || /^(mailer-daemon|postmaster)@/.test(from) || automatic_(m);
