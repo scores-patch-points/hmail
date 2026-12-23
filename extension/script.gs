@@ -1,0 +1,686 @@
+// hmail as a Google Script. Your mail and contacts stay in your own Google account: this runs inside it,
+// keeps its tables in a spreadsheet in your Drive, and answers only to someone holding your key.
+var SITE = 'https://scores-patch-points.github.io/hmail/';
+var SHEETS = {
+  Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
+  Traces: ['email', 'kind', 'at'],
+  Threads: ['thread', 'email', 'mine', 'theirs'],
+  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when'],
+  Sends: ['campaign', 'email', 'status', 'at'],
+  Kept: ['part']
+};
+var BUDGET = 25000; // a request from the website stays short; the next one carries on
+
+/** Run this once from the editor, then deploy as a web app. It never prints a key. */
+function setup() {
+  var p = PropertiesService.getScriptProperties();
+  if (!p.getProperty('KEY')) p.setProperty('KEY', secret_());
+  if (!p.getProperty('TIMER_KEY')) p.setProperty('TIMER_KEY', secret_());
+  console.log('Your data: ' + book_().getUrl());
+  console.log('Next: deploy as a web app, then open its address while signed in to this account and press Connect.');
+}
+/** Throws the old keys away. Anything connected has to connect again. */
+function newKeys() {
+  var p = PropertiesService.getScriptProperties();
+  p.setProperty('KEY', secret_());
+  p.setProperty('TIMER_KEY', secret_());
+  console.log('New keys made.');
+}
+function secret_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''); }
+
+// Only you, signed in to Google, get the Connect button. It carries the key to the website after the #, so it is
+// never shown, typed or copied, and no server receives it. Everyone else is told nothing.
+function doGet() {
+  var who = Session.getActiveUser().getEmail().toLowerCase(), key = PropertiesService.getScriptProperties().getProperty('KEY');
+  var id = (String(ScriptApp.getService().getUrl()).match(/\/s\/([\w-]+)\/exec$/) || [])[1];
+  // The owner's first visit does the setting up, so nothing has to be run from the editor.
+  if (who && who === me_() && !key) { setup(); key = PropertiesService.getScriptProperties().getProperty('KEY'); }
+  if (!who || who !== me_() || !key || !id) return out_({ ok: true, hmail: true });
+  var link = SITE + '#connect=' + encodeURIComponent('https://script.google.com/macros/s/' + id + '/exec') + '&key=' + key;
+  // A business account needs its domain in the address, or a browser with several accounts cannot open it.
+  var domain = who.split('@')[1], home = 'https://script.google.com' + (/^(gmail|googlemail)\.com$/.test(domain) ? '/macros' : '/a/macros/' + domain) + '/s/' + id + '/exec';
+  link += '&home=' + encodeURIComponent(home);
+  return HtmlService.createHtmlOutput('<body style="font:16px system-ui;text-align:center;padding:4em"><h2>Signed in as ' + who.replace(/[<>&"]/g, '') + '</h2>' +
+    '<a href="' + link + '" target="_top" style="display:inline-block;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border-radius:8px;text-decoration:none">Continue to hmail</a></body>').setTitle('hmail');
+}
+function doPost(e) {
+  var p = PropertiesService.getScriptProperties(), ask;
+  try { ask = JSON.parse(e.postData.contents); } catch (err) { return out_({ status: 400, error: 'Bad request' }); }
+  var path = String(ask.path || ''), name = path.split('?')[0];
+  // The timer's key starts a run and is told nothing but that it did.
+  if (name === 'tick' && ask.key && ask.key === p.getProperty('TIMER_KEY')) { locked_(function () { sync_(BUDGET); }); return out_({ ok: true }); }
+  if (!ask.key || ask.key !== p.getProperty('KEY')) return out_({ status: 401, error: 'That key was not accepted.' });
+  try {
+    var query = {};
+    (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
+    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel'].indexOf(name) >= 0;
+    var run = function () { return route_(name, query, ask.body || {}); };
+    return out_(writes ? locked_(run) : run());
+  } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
+}
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function locked_(f) { var lock = LockService.getScriptLock(); lock.waitLock(180000); try { return f(); } finally { lock.releaseLock(); } }
+
+function route_(name, query, body) {
+  if (name === 'state') return state_();
+  if (name === 'contacts') return changes_(contacts_(), body.have);
+  if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
+  if (name === 'draft') return draft_(body);
+  if (name === 'keep') return keep_(body);
+  if (name === 'kept') return kept_();
+  if (name === 'profile') return setProfile_(body);
+  if (name === 'schedule') return schedule_(body);
+  if (name === 'cancel') return cancel_(String(body.id || ''));
+  if (name === 'send') return send_(String(body.id || ''), String(body.code || ''));
+  if (name === 'outbox') return outbox_();
+  if (name === 'inbox') return inbox_(Number(query.from) || 0);
+  if (name === 'thread') return thread_(String(query.id || ''), query.seen === '1');
+  if (name === 'reply') return reply_(String(body.id || ''), String(body.text || ''), !!body.all);
+  if (name === 'archive') return archive_(String(body.id || ''));
+  if (name === 'mail') return message_(String(query.uid || ''));
+  if (name === 'history') { var synced = sync_(BUDGET); reread_(); return synced; }
+  if (name === 'sheet') return sheet_(body);
+  if (name === 'google') return google_();
+  if (name === 'import') return import_(String(body.text || ''), String(body.source || '').slice(0, 160));
+  if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
+  if (name === 'block') return block_(String(body.emails || ''));
+  if (name === 'settings') return settings_(body);
+  if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
+  if (name === 'logout' || name === 'allowance') return { ok: true };
+  return { status: 404, error: 'Not available in the Google Script version yet.' };
+}
+
+// ---- the spreadsheet ----
+function book_() {
+  var p = PropertiesService.getScriptProperties(), id = p.getProperty('BOOK');
+  if (id) return SpreadsheetApp.openById(id);
+  var book = SpreadsheetApp.create('hmail data');
+  p.setProperty('BOOK', book.getId());
+  Object.keys(SHEETS).forEach(function (n) { book.insertSheet(n).getRange(1, 1, 1, SHEETS[n].length).setValues([SHEETS[n]]); });
+  var first = book.getSheetByName('Sheet1');
+  if (first) book.deleteSheet(first);
+  return book;
+}
+function read_(name) {
+  var rows = tab_(name).getDataRange().getValues(), head = SHEETS[name];
+  return rows.slice(1).map(function (r) { var o = {}; head.forEach(function (h, i) { o[h] = String(r[i] === undefined || r[i] === null ? '' : r[i]); }); return o; });
+}
+// A cell that begins like a formula is kept as plain words.
+function safe_(v) { var s = String(v === undefined || v === null ? '' : v); return /^[=+\-@]/.test(s) ? "'" + s : s; }
+function write_(name, list) {
+  var sheet = tab_(name), head = SHEETS[name], old = sheet.getLastRow();
+  var rows = list.map(function (o) { return head.map(function (h) { return safe_(o[h]); }); });
+  if (rows.length) sheet.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
+  if (old > rows.length + 1) sheet.getRange(rows.length + 2, 1, old - rows.length - 1, head.length).clearContent();
+}
+
+// ---- reading mail ----
+function addresses_(s) { return (String(s || '').match(/[^\s<>,;:"'()]+@[^\s<>,;:"'()]+/g) || []).map(function (a) { return a.toLowerCase().replace(/\.+$/, ''); }); }
+function bounces_(message) {
+  var out = {}, m, re = /Final-Recipient:\s*rfc822;\s*(\S+)[\s\S]{0,400}?Status:\s*([45]\.\d+\.\d+)/gi;
+  while ((m = re.exec(message))) out[m[1].toLowerCase().replace(/[<>]/g, '')] = m[2];
+  addresses_((message.match(/^X-Failed-Recipients:(.*)$/im) || [])[1]).forEach(function (a) { if (!out[a]) out[a] = (message.match(/\b[45]\.\d\.\d+\b/) || ['5.0.0'])[0]; });
+  return Object.keys(out).map(function (a) { return [a, out[a].indexOf('5.7') === 0 ? 'blocked' : out[a].charAt(0) === '5' ? 'bounce' : 'soft']; });
+}
+function me_() { return Session.getEffectiveUser().getEmail().toLowerCase(); }
+
+function note_(traces, threads, thread, message, me) {
+  var at = message.getDate().toISOString(), from = addresses_(message.getFrom()).pop();
+  if (!from) return;
+  if (from === me) {
+    addresses_(message.getTo() + ',' + message.getCc()).forEach(function (to) { if (to !== me) latest_(threads, thread, to, 'mine', at); });
+    return;
+  }
+  if (/^(mailer-daemon|postmaster)@/.test(from)) {
+    bounces_(message.getRawContent().slice(0, 30000)).forEach(function (b) { newer_(traces, b[0], b[1], at); });
+    return;
+  }
+  var auto = message.getHeader('Auto-Submitted');
+  if (auto && !/^no/i.test(auto)) return newer_(traces, from, 'auto', at);
+  if (message.getHeader('List-Unsubscribe')) newer_(traces, from, 'bulk', at);
+  newer_(traces, from, 'reply', at);
+  latest_(threads, thread, from, 'theirs', at);
+}
+function newer_(traces, email, kind, at) { var k = email + ' ' + kind; if (!traces[k] || traces[k].at < at) traces[k] = { email: email, kind: kind, at: at }; }
+function latest_(threads, thread, email, side, at) {
+  var k = thread + ' ' + email, row = threads[k] || (threads[k] = { thread: thread, email: email, mine: '', theirs: '' });
+  if (row[side] < at) row[side] = at;
+}
+
+/** Works back through everything once; after that only what is new. Reading a message twice changes nothing. */
+function sync_(budget) {
+  var p = PropertiesService.getScriptProperties(), started = Date.now(), me = me_();
+  var mark = JSON.parse(p.getProperty('SYNC') || '{"offset":0,"done":false,"since":0,"began":0}');
+  if (mark.v !== 2) mark = { offset: 0, done: false, since: 0, began: 0, v: 2 };
+  var traces = {}, threads = {}, more = false, read = 0;
+  read_('Traces').forEach(function (r) { traces[r.email + ' ' + r.kind] = r; });
+  read_('Threads').forEach(function (r) { threads[r.thread + ' ' + r.email] = r; });
+  try {
+    if (!mark.began) mark.began = Math.floor(Date.now() / 1000);
+    var query = mark.done ? '-in:chats after:' + (mark.since - 3600) : '-in:chats';
+    var offset = mark.offset;
+    for (;;) {
+      var found = GmailApp.search(query, offset, 50);
+      var all = found.length ? GmailApp.getMessagesForThreads(found) : [];
+      all.forEach(function (messages, i) {
+        var id = found[i].getId();
+        messages.forEach(function (m) { if (!m.isDraft()) { note_(traces, threads, id, m, me); read++; } });
+      });
+      offset += found.length;
+      if (found.length < 50) { mark = { offset: 0, done: true, since: mark.began, began: 0, v: 2 }; break; }
+      if (Date.now() - started > budget) { mark.offset = offset; more = true; break; }
+    }
+  } catch (err) {
+    p.setProperty('SYNC_ERROR', String(err.message || err));
+    return { ok: false, error: String(err.message || err) };
+  }
+  if (read) {
+    write_('Traces', values_(traces));
+    write_('Threads', values_(threads));
+    sort_(traces, threads);
+  }
+  p.setProperty('SYNC', JSON.stringify(mark));
+  p.setProperty('SYNC_AT', new Date().toISOString());
+  p.setProperty('SYNC_MORE', more ? '1' : '');
+  p.deleteProperty('SYNC_ERROR');
+  return { ok: true, more: more };
+}
+function values_(o) { return Object.keys(o).map(function (k) { return o[k]; }); }
+
+// ---- sorting people ----
+function lists_(c) { return String(c.lists || '').split(';').map(function (s) { return s.trim(); }).filter(String); }
+function measures_(threads) {
+  var out = {}, recent = new Date(Date.now() - 30 * 864e5).toISOString();
+  values_(threads).forEach(function (t) {
+    var m = out[t.email] || (out[t.email] = { talks: 0, heard: '', mine: '' });
+    if (t.mine && t.theirs) m.talks++;
+    if (t.theirs > m.heard) m.heard = t.theirs;
+    if (t.mine > m.mine) m.mine = t.mine;
+  });
+  Object.keys(out).forEach(function (e) { out[e].waiting = out[e].heard > out[e].mine && out[e].heard >= recent; });
+  return out;
+}
+function sort_(traces, threads) {
+  var people = read_('Contacts'), rows = values_(traces), measured = measures_(threads);
+  var found = judge(rows, people.map(function (c) { return c.email; }), Date.now());
+  var active = new Date(Date.now() - 1095 * 864e5).toISOString();
+  people.forEach(function (c) {
+    var e = c.email.toLowerCase(), h = found.get(c.email), m = measured[e] || { talks: 0, heard: '' };
+    var lists = {};
+    lists_(c).forEach(function (l) { lists[l] = true; });
+    if (h.state === 'Bouncy') { delete lists.Clients; delete lists.Unconfirmed; lists.Bouncy = true; }
+    else {
+      if (lists.Bouncy && c.type === 'Client') lists.Clients = true;
+      delete lists.Bouncy;
+      if (lists.Unconfirmed && h.state === 'Confirmed') { delete lists.Unconfirmed; lists.Clients = true; if (!c.type) c.type = 'Client'; }
+    }
+    delete lists['Active clients']; delete lists.Marketing;
+    if (lists.Clients) lists[traces[e + ' reply'] && traces[e + ' reply'].at >= active ? 'Active clients' : 'Marketing'] = true;
+    c.lists = Object.keys(lists).join(';');
+    c.health = h.state; c['last heard'] = m.heard.slice(0, 10); c.conversations = String(m.talks);
+  });
+  write_('Contacts', people);
+}
+
+// ---- what the website asks for ----
+function state_() {
+  var p = PropertiesService.getScriptProperties();
+  return { status: 200, script: true, sender: me_(), schedules: true, fromName: me_(), profile: profile_(), cap: cap_(), today: today_(), checked: true, campaigns: [], review: null, brand: null, template: null, highlevel: null,
+    sheet: book_().getUrl(), blocked: read_('Contacts').filter(function (c) { return c.blocked; }).map(function (c) { return c.email; }).sort() };
+}
+function contacts_() {
+  var p = PropertiesService.getScriptProperties(), traces = {}, threads = {};
+  read_('Traces').forEach(function (r) { traces[r.email + ' ' + r.kind] = r; });
+  read_('Threads').forEach(function (r) { threads[r.thread + ' ' + r.email] = r; });
+  var people = read_('Contacts'), measured = measures_(threads);
+  var found = judge(values_(traces), people.map(function (c) { return c.email; }), Date.now());
+  return {
+    history: p.getProperty('SYNC_AT') ? { at: p.getProperty('SYNC_AT'), more: !!p.getProperty('SYNC_MORE') } : null,
+    historyError: p.getProperty('SYNC_ERROR'), settings: saved_(), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
+    contacts: people.map(function (c) {
+      var h = found.get(c.email), m = measured[c.email.toLowerCase()] || { talks: 0, heard: '', waiting: false };
+      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting, bulk: !!traces[c.email.toLowerCase() + ' bulk'],
+        sources: sources_(c).concat(measured[c.email.toLowerCase()] ? 'Mail: ' + me_() : []).join('\n') };
+    })
+  };
+}
+// Only the rows whose mark differs from the one the website holds, and the addresses that are gone.
+function mark_(row) { var h = 2166136261, s = JSON.stringify(row); for (var i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); }
+function changes_(out, have) {
+  if (!have) return out;
+  var here = {};
+  out.contacts = out.contacts.filter(function (c) { here[c.email] = true; return have[c.email] !== mark_(c); });
+  out.gone = Object.keys(have).filter(function (e) { return !here[e]; });
+  return out;
+}
+function person_(email, before) {
+  if (!/^[^\s"\\(){}<>]+@[^\s"\\(){}<>]+$/.test(email)) return { error: 'That is not an address.' };
+  var me = me_(), all = [];
+  var threads = GmailApp.search('from:' + email + ' OR to:' + email + ' OR cc:' + email, before, 20);
+  (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages) {
+    messages.forEach(function (m) {
+      if (m.isDraft() || (addresses_(m.getFrom() + ',' + m.getTo() + ',' + m.getCc()).indexOf(email) < 0)) return;
+      all.push({ uid: m.getId(), at: m.getDate().toISOString(), from: m.getFrom(), to: m.getTo(), subject: m.getSubject() || '(no subject)', out: addresses_(m.getFrom()).indexOf(me) >= 0 });
+    });
+  });
+  all.sort(function (a, b) { return b.at.localeCompare(a.at); });
+  var c = read_('Contacts').filter(function (x) { return x.email.toLowerCase() === email; })[0];
+  if (c) {
+    var traces = read_('Traces').filter(function (r) { return r.email === email; }), mine = {};
+    read_('Threads').forEach(function (r) { if (r.email === email) mine[r.thread] = r; });
+    var h = judge(traces, [c.email], Date.now()).get(c.email), m = measures_(mine)[email] || { talks: 0, heard: '', waiting: false };
+    c = { email: c.email, name: c.name, type: c.type, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting };
+  }
+  return { email: email, contact: c ? { email: c.email, name: c.name, type: c.type, lists: c.lists } : null, state: c && c.health, why: c && c.why,
+    talks: c ? c.talks : 0, heard: c ? c.heard : '', waiting: c ? c.waiting : false, sends: [], mail: all, total: all.length,
+    // "before" is how many conversations have been shown; the website passes back the last one's number.
+    more: threads.length === 20, next: before + threads.length };
+}
+function message_(id) {
+  var m = GmailApp.getMessageById(id);
+  if (!m) return { error: 'That message is gone.' };
+  return { text: m.getPlainBody().slice(0, 40000), files: m.getAttachments({ includeInlineImages: false }).map(function (a) { return a.getName(); }) };
+}
+
+// ---- the inbox ----
+function inbox_(from) {
+  var me = me_(), threads = GmailApp.search('in:inbox', from, 30), all = threads.length ? GmailApp.getMessagesForThreads(threads) : [];
+  return { more: threads.length === 30, next: from + threads.length, threads: threads.map(function (t, i) {
+    var messages = all[i].filter(function (m) { return !m.isDraft(); });
+    if (!messages.length) return null;
+    var last = messages[messages.length - 1], mine = addresses_(last.getFrom()).indexOf(me) >= 0;
+    var who = mine ? last.getTo() : last.getFrom();
+    return { id: t.getId(), who: who, email: addresses_(who).filter(function (a) { return a !== me; })[0] || me, subject: last.getSubject() || '(no subject)', at: last.getDate().toISOString(),
+      snippet: last.getPlainBody().slice(0, 300).replace(/\s+/g, ' ').slice(0, 140), unread: t.isUnread(), waiting: !mine, count: messages.length,
+      // Sent by a machine or to a mailing list, in a conversation you never wrote in: nobody is waiting for an answer.
+      auto: !messages.some(function (m) { return addresses_(m.getFrom()).indexOf(me) >= 0; }) && !!(last.getHeader('List-Unsubscribe') || last.getHeader('List-Id') || /bulk|list|junk/i.test(last.getHeader('Precedence')) || /auto-/i.test(last.getHeader('Auto-Submitted'))) };
+  }).filter(Boolean) };
+}
+// Opening a conversation marks it read, as Gmail does; reading ahead does not.
+function thread_(id, seen) {
+  var t = GmailApp.getThreadById(id), me = me_();
+  if (!t) return { error: 'That conversation is gone.' };
+  if (seen && t.isUnread()) t.markRead();
+  return { id: id, messages: t.getMessages().filter(function (m) { return !m.isDraft(); }).slice(-30).map(function (m) {
+    return { from: m.getFrom(), to: m.getTo(), cc: m.getCc(), at: m.getDate().toISOString(), out: addresses_(m.getFrom()).indexOf(me) >= 0, subject: m.getSubject() || '(no subject)',
+      html: m.getBody().slice(0, 150000), files: m.getAttachments({ includeInlineImages: false }).map(function (a) { return a.getName(); }) };
+  }) };
+}
+// The answer goes to whoever wrote last, never back to yourself.
+function reply_(id, text, all) {
+  if (!text.trim()) return { error: 'Write something first.' };
+  var t = GmailApp.getThreadById(id), me = me_();
+  if (!t) return { error: 'That conversation is gone.' };
+  var theirs = t.getMessages().filter(function (m) { return !m.isDraft() && addresses_(m.getFrom()).indexOf(me) < 0; });
+  if (!theirs.length) return { error: 'Nobody has written to you in this conversation yet.' };
+  theirs[theirs.length - 1][all ? 'replyAll' : 'reply'](text.slice(0, 20000));
+  return { ok: true };
+}
+function archive_(id) {
+  var t = GmailApp.getThreadById(id);
+  if (!t) return { error: 'That conversation is gone.' };
+  t.moveToArchive();
+  return { ok: true };
+}
+
+// ---- contacts in ----
+function key_(email) {
+  var at = email.trim().toLowerCase().split('@');
+  return at[1] === 'gmail.com' || at[1] === 'googlemail.com' ? at[0].split('+')[0].replace(/\./g, '') + '@gmail.com' : at[0] + '@' + at[1];
+}
+function merge_(incoming) {
+  var people = read_('Contacts'), byKey = {}, added = 0;
+  people.forEach(function (c) { byKey[key_(c.email)] = c; });
+  incoming.forEach(function (n) {
+    var k = key_(n.email), c = byKey[k];
+    if (!c) { c = byKey[k] = { email: n.email.toLowerCase(), name: '', type: '', lists: 'All', blocked: '' }; people.push(c); added++; }
+    if (n.name) c.name = n.name;
+    if (n.type) c.type = n.type;
+    if (n.blocked) c.blocked = 'yes';
+    if (n.source) { var from = {}; sources_(c).concat(n.source).forEach(function (x) { from[x] = true; }); c.sources = Object.keys(from).join(';'); }
+    if (n.lists) { var all = {}; lists_(c).concat(lists_(n)).forEach(function (l) { all[l] = true; }); c.lists = Object.keys(all).join(';'); }
+  });
+  write_('Contacts', people);
+  return { ok: true, found: incoming.length, added: added };
+}
+/** A file with an Email column (and Name, Type, Lists, Blocked), or just addresses. */
+function import_(text, source) {
+  return rows_(Utilities.parseCsv(text.replace(/^\ufeff/, '')), source, text);
+}
+function rows_(rows, source, text) {
+  var head = (rows[0] || []).map(function (h) { return h.trim().toLowerCase(); });
+  if (head.indexOf('email') < 0) return merge_(addresses_(text).map(function (e) { return { email: e, source: source }; }));
+  var col = function (r, n) { var i = head.indexOf(n); return i < 0 ? '' : String(r[i] || '').trim(); };
+  var body = rows.slice(1).filter(function (r) { return /@/.test(col(r, 'email')); });
+  // History from elsewhere (another mailbox, an earlier tool): when they last wrote, when mail to them bounced.
+  var traces = {}, any = false;
+  read_('Traces').forEach(function (t) { traces[t.email + ' ' + t.kind] = t; });
+  body.forEach(function (r) {
+    [['wrote', 'reply'], ['bounced', 'bounce']].forEach(function (k) {
+      if (col(r, k[0])) { newer_(traces, col(r, 'email').toLowerCase(), k[1], col(r, k[0])); any = true; }
+    });
+  });
+  if (any) write_('Traces', values_(traces));
+  var out = merge_(body.map(function (r) { return { email: col(r, 'email'), name: col(r, 'name'), type: col(r, 'type'), lists: col(r, 'lists'), blocked: col(r, 'blocked'), source: col(r, 'source') || source }; }));
+  if (any) { var threads = {}; read_('Threads').forEach(function (t) { threads[t.thread + ' ' + t.email] = t; }); sort_(traces, threads); }
+  return out;
+}
+/** Everyone in this account's Google Contacts. */
+function google_() {
+  var people = [], token = '';
+  do {
+    var page = People.People.Connections.list('people/me', { personFields: 'names,emailAddresses', pageSize: 1000, pageToken: token });
+    (page.connections || []).forEach(function (c) {
+      var name = c.names && c.names[0] ? c.names[0].displayName : '';
+      (c.emailAddresses || []).forEach(function (e) { if (/@/.test(e.value || '')) people.push({ email: e.value, name: name, source: 'Google Contacts' }); });
+    });
+    token = page.nextPageToken;
+  } while (token);
+  var out = merge_(people);
+  PropertiesService.getScriptProperties().setProperty('GOOGLE_AT', new Date().toISOString());
+  return out;
+}
+function list_(name, emails, remove) {
+  if (!name || /[;\n]/.test(name)) return { error: 'Give the list a plain name.' };
+  var want = {}, people = read_('Contacts');
+  emails.forEach(function (e) { want[String(e).toLowerCase()] = true; });
+  people.forEach(function (c) {
+    if (!want[c.email.toLowerCase()]) return;
+    var lists = lists_(c).filter(function (l) { return l !== name; });
+    if (!remove) lists.push(name);
+    c.lists = lists.join(';');
+  });
+  write_('Contacts', people);
+  return { ok: true };
+}
+function block_(text) {
+  var found = addresses_(text);
+  if (found.length) merge_(found.map(function (e) { return { email: e, blocked: 'yes' }; }));
+  return { ok: true };
+}
+/** A name someone typed wins over anything guessed or imported before it. */
+function name_(email, name) {
+  if (!name || !/@/.test(email)) return { error: 'Give a name.' };
+  merge_([{ email: email, name: name.slice(0, 120) }]);
+  return { ok: true };
+}
+/** Which sources are switched off, and which domains are marketing to you. */
+function settings_(body) {
+  var now = saved_();
+  var words = function (list, ok) { return (Array.isArray(list) ? list : []).map(String).filter(function (x) { return ok.test(x); }).slice(0, 500); };
+  save_({ off: words(body.off, /^[^\n;<>]{1,160}$/), never: words(body.never, /^[a-z0-9.-]{1,80}$/), sheets: now.sheets || [] });
+  return { ok: true };
+}
+function saved_() { restore_(); return JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}'); }
+function save_(settings) {
+  var p = PropertiesService.getScriptProperties(), next = JSON.stringify(settings).slice(0, 9000);
+  if (p.getProperty('SETTINGS') === next) return;
+  p.setProperty('SETTINGS', next);
+  // The change stands even if the copy in your mail cannot be written.
+  try { keepSettings_(profile_(), settings); } catch (e) { console.log('Settings not copied to mail: ' + e); }
+}
+function sources_(c) { return String(c.sources || '').split(';').map(function (s) { return s.trim(); }).filter(String); }
+// A Google Sheet as a source: its first tab, with an Email column or just addresses anywhere in it.
+function readSheet_(url) {
+  var book = SpreadsheetApp.openByUrl(url), rows = book.getSheets()[0].getDataRange().getDisplayValues(), source = 'Sheet: ' + book.getName().replace(/[;\n<>]/g, ' ').slice(0, 120);
+  var out = rows_(rows, source, rows.map(function (r) { return r.join(' '); }).join(' '));
+  return { source: source, out: out };
+}
+function sheet_(body) {
+  var now = saved_(), sheets = now.sheets || [], url = String(body.url || '').trim();
+  if (body.remove) { now.sheets = sheets.filter(function (x) { return x.url !== url; }); save_(now); return { ok: true }; }
+  if (!/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]+/.test(url)) return { error: 'Paste the address of a Google Sheet.' };
+  var read;
+  try { read = readSheet_(url); } catch (e) { return { error: 'This account could not open that sheet.' }; }
+  now.sheets = sheets.filter(function (x) { return x.url !== url; }).concat({ url: url, source: read.source }).slice(0, 20);
+  save_(now);
+  return read.out;
+}
+function reread_() {
+  (saved_().sheets || []).forEach(function (x) { try { readSheet_(x.url); } catch (e) { console.log('A linked sheet could not be read.'); } });
+}
+
+// A tab added in a later version is made the first time it is needed.
+function tab_(name) {
+  var book = book_(), sheet = book.getSheetByName(name);
+  if (!sheet) { try { sheet = book.insertSheet(name); sheet.getRange(1, 1, 1, SHEETS[name].length).setValues([SHEETS[name]]); } catch (e) { sheet = book.getSheetByName(name); } }
+  return sheet;
+}
+
+// ---- sending ----
+// Google's daily limit on recipients: far lower for a free address than for a business one.
+function cap_() { return /@(gmail|googlemail)\.com$/.test(me_()) ? 100 : 1500; }
+function today_() {
+  var since = new Date(Date.now() - 864e5).toISOString();
+  return read_('Sends').filter(function (r) { return r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length;
+}
+function footer_() { return '\n\n--\nTo stop these emails: mailto:' + me_() + '?subject=unsubscribe (or reply with the subject "unsubscribe").'; }
+// Anyone who has written "unsubscribe" as a subject is not written to again.
+function unsubscribed_() {
+  var threads = GmailApp.search('subject:unsubscribe to:me', 0, 100), me = me_(), found = [];
+  (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages) {
+    messages.forEach(function (m) {
+      var from = addresses_(m.getFrom())[0];
+      if (from && from !== me && /^\s*unsubscribe\b/i.test(m.getSubject())) found.push({ email: from, blocked: 'yes' });
+    });
+  });
+  if (found.length) merge_(found);
+}
+function stopped_() {
+  var out = {};
+  read_('Contacts').forEach(function (c) { if (c.blocked || lists_(c).indexOf('Bouncy') >= 0 || c.health === 'Bouncy') out[c.email.toLowerCase()] = true; });
+  return out;
+}
+/** Holds a campaign. Unless another of your accounts has already had it approved, a draft in this Gmail carries the code that releases it. */
+function draft_(body) {
+  var subject = String(body.subject || '').trim().slice(0, 200), text = String(body.text || '').slice(0, 30000), fromName = String(body.fromName || '').replace(/[\r\n<>]/g, '').slice(0, 80);
+  if (!subject || !text.trim()) return { error: 'Give a subject and a message.' };
+  var signature = profile_().signature;
+  if (signature) text = text + '\n\n' + signature;
+  unsubscribed_();
+  var no = stopped_(), seen = {}, to = [];
+  (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !seen[e]) { seen[e] = true; to.push(e); } });
+  if (!to.length) return { error: 'Nobody on that list can be written to.' };
+  var id = Utilities.getUuid(), code = body.approved ? '' : String(100000 + Math.floor(Math.random() * 900000)), at = new Date().toISOString();
+  if (code) GmailApp.createDraft(me_(), '[Review] ' + subject, 'NOT SENT YET. This goes to ' + to.length + ' people after you type the code ' + code + ' into hmail.\n\n----------\n\n' + text + footer_());
+  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved' });
+  write_('Campaigns', campaigns);
+  write_('Sends', read_('Sends').concat(to.map(function (e) { return { campaign: id, email: e, status: 'queued', at: '' }; })));
+  return { ok: true, id: id, count: to.length, skipped: (body.emails || []).length - to.length };
+}
+// Fifty to a message, hidden from each other. A row is marked before its mail goes, so a failed run cannot send it twice.
+function send_(id, code) {
+  var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
+  if (!c) return { error: 'That campaign is gone.' };
+  if (c.status === 'stopped') return { error: 'That campaign was cancelled.' };
+  if (c.status === 'draft') {
+    if (code.trim() !== c.code) return { error: 'That is not the code in the draft.' };
+    c.status = 'approved'; write_('Campaigns', campaigns);
+  }
+  unsubscribed_();
+  var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, room = cap_() - today_();
+  var waiting = rows.filter(function (r) { return r.campaign === id && r.status === 'queued'; });
+  waiting.forEach(function (r) { if (no[r.email]) r.status = 'skipped'; });
+  waiting = waiting.filter(function (r) { return r.status === 'queued'; });
+  while (waiting.length && room > 0 && Date.now() - started < BUDGET) {
+    var batch = waiting.splice(0, Math.min(50, room)), now = new Date().toISOString();
+    batch.forEach(function (r) { r.status = 'sending'; r.at = now; }); write_('Sends', rows);
+    try {
+      GmailApp.sendEmail(me_(), c.subject, c.text + footer_(), { bcc: batch.map(function (r) { return r.email; }).join(','), name: c.fromName || undefined });
+      batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
+    } catch (e) {
+      batch.forEach(function (r) { r.status = 'unsure'; }); write_('Sends', rows);
+      record_(c, rows);
+      return { error: 'Gmail stopped the send: ' + String(e.message || e) + '. Check Sent before trying again.' };
+    }
+    write_('Sends', rows);
+  }
+  write_('Sends', rows);
+  if (sent && (!waiting.length || room <= 0)) record_(c, rows);
+  return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
+}
+// ---- scheduled sends ----
+// A timer in your own Google account wakes every five minutes while anything is waiting, so no browser has to be open.
+function schedule_(body) {
+  var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === String(body.id || ''); })[0];
+  if (!c) return { error: 'That campaign is gone.' };
+  if (c.status === 'stopped') return { error: 'That campaign was cancelled.' };
+  if (c.status === 'draft' && String(body.code || '').trim() !== c.code) return { error: 'That is not the code in the draft.' };
+  var at = new Date(String(body.when || '')).getTime();
+  if (!(at > Date.now() - 60000 && at < Date.now() + 90 * 86400000)) return { error: 'Pick a time from now to ninety days ahead.' };
+  // The timer comes first: without your permission for it, nothing is marked as scheduled.
+  try { timer_(true); } catch (e) { return { error: 'This script is not yet allowed to send on a timer. Open it, run allowSchedules once and press Allow.' }; }
+  c.status = 'scheduled'; c.when = new Date(at).toISOString(); write_('Campaigns', campaigns);
+  return { ok: true, when: c.when };
+}
+function cancel_(id) {
+  var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
+  if (!c || c.status !== 'scheduled') return { error: 'That campaign is not waiting for a time.' };
+  c.status = 'stopped'; write_('Campaigns', campaigns);
+  idle_(campaigns);
+  return { ok: true };
+}
+function timer_(on) {
+  var mine = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'runDue'; });
+  if (on && !mine.length) ScriptApp.newTrigger('runDue').timeBased().everyMinutes(5).create();
+  if (!on) mine.forEach(function (t) { ScriptApp.deleteTrigger(t); });
+}
+function idle_(campaigns) { if (!campaigns.some(function (x) { return x.status === 'scheduled'; })) timer_(false); }
+function finish_(id, status) {
+  var campaigns = read_('Campaigns');
+  campaigns.forEach(function (x) { if (x.id === id) x.status = status; });
+  write_('Campaigns', campaigns);
+}
+/** Run once from the editor to allow sending on a timer. It sends nothing. */
+function allowSchedules() { ScriptApp.getProjectTriggers(); console.log('Scheduled sends are allowed.'); }
+/** The timer calls this. A campaign over the day's limit stays waiting and goes on when there is room. */
+function runDue() {
+  locked_(function () {
+    var started = Date.now();
+    read_('Campaigns').filter(function (c) { return c.status === 'scheduled' && new Date(c.when).getTime() <= Date.now(); }).forEach(function (c) {
+      var r;
+      do { r = send_(c.id, ''); } while (r.ok && r.left && !r.capped && r.sent && Date.now() - started < 240000);
+      // After a refusal from Gmail it is left for you to look at, never tried again by itself.
+      if (r.error) finish_(c.id, 'approved'); else if (!r.left) finish_(c.id, 'done');
+    });
+    idle_(read_('Campaigns'));
+  });
+}
+
+// Each campaign is also kept as a file on a message in your own mail, marked DO NOT DELETE.
+// Each is read and archived with no label, so it stays out of the way and is not tidied up by mistake.
+function file_(subject, name, data) {
+  var file = Utilities.newBlob(JSON.stringify(data), 'application/json', name);
+  var message = GmailApp.createDraft(me_(), 'DO NOT DELETE - ' + subject, 'DO NOT DELETE. hmail keeps its data in the file on this message.', { attachments: [file] }).send();
+  var thread = message.getThread();
+  thread.markRead();
+  thread.moveToArchive();
+  return message.getId();
+}
+// A failure here never makes a send look failed.
+function record_(c, rows) {
+  try {
+    file_('hmail campaign record ' + c.id.slice(0, 8), 'hmail-campaign-' + c.id + '.json', { id: c.id, at: c.at, subject: c.subject, text: c.text, fromName: c.fromName,
+      people: rows.filter(function (r) { return r.campaign === c.id; }).map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) });
+  } catch (e) { console.log('Campaign record not saved: ' + e); }
+}
+// All your settings live in one draft in your own Gmail, rewritten in place each time something changes.
+var SETTINGS_SUBJECT = 'DO NOT DELETE - hmail settings';
+function settingsDraft_() {
+  var id = PropertiesService.getScriptProperties().getProperty('SETTINGS_DRAFT');
+  if (id) { try { return GmailApp.getDraft(id); } catch (e) { console.log('The settings draft is gone; looking for another.'); } }
+  return GmailApp.getDrafts().filter(function (d) { return d.getMessage().getSubject() === SETTINGS_SUBJECT; })[0] || null;
+}
+function keepSettings_(profile, settings) {
+  var file = Utilities.newBlob(JSON.stringify({ profile: profile, settings: settings }), 'application/json', 'hmail-settings.json');
+  var body = 'DO NOT DELETE and do not send. hmail keeps your settings in the file on this draft.';
+  var draft = settingsDraft_();
+  draft = draft ? draft.update(me_(), SETTINGS_SUBJECT, body, { attachments: [file] }) : GmailApp.createDraft(me_(), SETTINGS_SUBJECT, body, { attachments: [file] });
+  PropertiesService.getScriptProperties().setProperty('SETTINGS_DRAFT', draft.getId());
+}
+// A new copy of the script with no settings of its own reads them back from that draft.
+function restore_() {
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('PROFILE')) return;
+  var found = {};
+  try {
+    var draft = settingsDraft_();
+    if (draft) found = JSON.parse(draft.getMessage().getAttachments()[0].getDataAsString());
+  } catch (e) { console.log('Settings not read back: ' + e); }
+  p.setProperty('PROFILE', JSON.stringify(found.profile || {}));
+  if (found.settings && !p.getProperty('SETTINGS')) p.setProperty('SETTINGS', JSON.stringify(found.settings));
+}
+function profile_() {
+  restore_();
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('PROFILE') || '{}');
+}
+function setProfile_(body) {
+  var line = function (x) { return String(x || '').replace(/[\r\n<>]/g, '').trim().slice(0, 80); };
+  var next = { account: line(body.account), fromName: line(body.fromName), signature: String(body.signature || '').trim().slice(0, 1000) };
+  if (JSON.stringify(next) !== JSON.stringify(profile_())) {
+    keepSettings_(next, saved_());
+    PropertiesService.getScriptProperties().setProperty('PROFILE', JSON.stringify(next));
+  }
+  return { ok: true, profile: next };
+}
+function outbox_() {
+  var rows = read_('Sends');
+  return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
+    var mine = rows.filter(function (r) { return r.campaign === c.id; });
+    return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, status: c.status, people: mine.map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
+  }) };
+}
+
+// ---- the backup ----
+// The browser's own copy, sealed there before it is sent. It is stored and handed back as it came.
+function keep_(body) {
+  var sealed = String(body.sealed || '');
+  if (!/^[A-Za-z0-9+\/=]*$/.test(sealed) || sealed.length > 4000000) return { error: 'That backup cannot be kept.' };
+  var parts = [];
+  for (var i = 0; i < sealed.length; i += 45000) parts.push({ part: '|' + sealed.slice(i, i + 45000) });
+  write_('Kept', parts);
+  PropertiesService.getScriptProperties().setProperty('KEPT_AT', new Date().toISOString());
+  return { ok: true };
+}
+function kept_() {
+  return { at: PropertiesService.getScriptProperties().getProperty('KEPT_AT'), sealed: read_('Kept').map(function (r) { return r.part.slice(1); }).join('') };
+}
+
+// Generated from app/health.mjs by build.py.
+// Every address collects traces: mail that came back, answers, opens. Fresh ones count, old ones fade,
+// and an organisation where many addresses are dead casts doubt on its untried ones.
+var DAY = 864e5;
+const on = (at) => new Date(at).toISOString().slice(0, 10);
+
+function judge(rows, emails, now = Date.now()) {
+  const trace = new Map();
+  for (const r of rows) {
+    const t = trace.get(r.email) || {};
+    if (!t[r.kind] || t[r.kind].at < r.at) t[r.kind] = { at: r.at, n: r.n || 1 };
+    trace.set(r.email, t);
+  }
+  const out = new Map(), domains = new Map();
+  for (const email of emails) {
+    const t = trace.get(email.toLowerCase()) || {};
+    const good = ["reply", "auto", "open", "click"].filter((k) => t[k]).map((k) => [t[k].at, k]).sort().at(-1);
+    const bad = t.bounce;
+    const said = good && { reply: "Wrote to us", auto: "Auto-reply", open: "Opened", click: "Clicked" }[good[1]] + " " + on(good[0]);
+    let state = "Unconfirmed", why = "No sign either way";
+    if (bad && (!good || good[0] < bad.at)) {
+      // After 18 months a bounce has faded enough to deserve another try.
+      if (now - Date.parse(bad.at) < 548 * DAY) [state, why] = ["Bouncy", "Bounced " + on(bad.at)];
+      else why = "Bounced long ago, " + on(bad.at);
+    } else if (good) [state, why] = [now - Date.parse(good[0]) < 730 * DAY ? "Confirmed" : "Quiet", said];
+    else if (t.soft?.n >= 3) [state, why] = ["Shaky", "Kept being delayed"];
+    out.set(email, { state, why });
+    const domain = email.split("@")[1], d = domains.get(domain) || { dead: 0, alive: 0 };
+    if (state === "Bouncy") d.dead++;
+    if (state === "Confirmed") d.alive++;
+    domains.set(domain, d);
+  }
+  for (const [email, h] of out) {
+    const d = domains.get(email.split("@")[1]);
+    if (h.state === "Unconfirmed" && d.dead >= 3 && d.dead > d.alive) Object.assign(h, { state: "Shaky", why: d.dead + " others there bounced" });
+  }
+  return out;
+}

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "hmail setup helper",
+  "version": "0.1.0",
+  "description": "Puts hmail's script into a Google account you choose. You sign in, allow it and publish it yourself.",
+  "permissions": ["scripting", "tabs"],
+  "host_permissions": ["https://script.google.com/*", "https://accounts.google.com/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [{ "matches": ["https://scores-patch-points.github.io/hmail/*"], "js": ["bridge.js"] }]
+}
