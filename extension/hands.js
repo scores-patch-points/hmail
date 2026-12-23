@@ -12,7 +12,7 @@ export function look() {
     asksAccess: said.includes("Authorization required"), ran: log,
     menu: [...document.querySelectorAll('[role="menuitem"]')].some((e) => seen(e) && e.innerText.includes("New deployment")),
     dialog: said.includes("New deployment"), webApp: said.includes("Execute as"),
-    address: said.includes("Deployment successfully") && link ? link : undefined,
+    address: said.includes("Deployment ID") && link ? link : undefined,
   };
 }
 
@@ -37,7 +37,13 @@ export function press(name, where) {
     const dialog = all('[role="dialog"]')[0];
     if (!dialog) return false;
     click(all('[aria-label="Enable deployment types"]', dialog)[0]);
-    setTimeout(() => click(all('[role="menuitem"]').find((e) => words(e).endsWith("Web app"))), 800);
+    // This menu's entries are checkbox items, and they answer only to a whole press, not to click() alone.
+    setTimeout(() => {
+      const item = all('[role^="menuitem"]').find((e) => words(e).endsWith("Web app"));
+      if (!item) return;
+      const r = item.getBoundingClientRect(), at = { bubbles: true, cancelable: true, view: window, button: 0, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
+      for (const type of ["mouseover", "pointerdown", "mousedown", "pointerup", "mouseup", "click"]) item.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, at));
+    }, 800);
     return true;
   }
   return false;
