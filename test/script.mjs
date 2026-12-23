@@ -20,14 +20,15 @@ const threads = [
   { id: "t2", messages: [msg("m3", "mailer-daemon@googlemail.com", ME, "2026-12-01", { raw: "Final-Recipient: rfc822; gone@agency.gov\r\nStatus: 5.1.1\r\n" })] },
   { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
 ].map((t) => ({ ...t, getId: () => t.id }));
-let searches = [];
+let searches = [], visitor = "";
 const g = {
   console: { log() {} },
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = String(v)), deleteProperty: (k) => delete props[k] }) },
   SpreadsheetApp: { create: () => (books.b1 = book()), openById: () => books.b1 },
   Utilities: { getUuid: () => crypto.randomUUID(), parseCsv: (t) => t.trim().split(/\r?\n/).map((l) => l.split(",")) },
   ScriptApp: { getService: () => ({ getUrl: () => "https://script.google.com/macros/s/x/exec" }) },
-  Session: { getEffectiveUser: () => ({ getEmail: () => ME }) },
+  Session: { getEffectiveUser: () => ({ getEmail: () => ME }), getActiveUser: () => ({ getEmail: () => visitor }) },
+  HtmlService: { createHtmlOutput: (html) => ({ html, setTitle() { return this; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
   ContentService: { MimeType: {}, createTextOutput: (s) => ({ s, setMimeType() { return this; } }) },
   GmailApp: {
@@ -77,4 +78,11 @@ assert.equal(ask("contacts").contacts.find((c) => c.email === "bob@agency.gov").
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual([seen, ui.view(), drew], [["cleared", "address", "load"], "home", false]);
 }
+// The Connect button, and with it the key, is for the owner alone; new keys shut the old ones out.
+for (visitor of ["", "stranger@example.org"]) assert(!g.doGet().html && !g.doGet().s.includes(props.KEY), "no key for " + visitor);
+visitor = ME;
+assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(encodeURIComponent("/macros/s/x/exec")));
+{ const old = props.KEY, said = []; g.console.log = (t) => said.push(t); g.setup(); g.newKeys();
+  assert.notEqual(props.KEY, old); assert.equal(ask("state", undefined, old).status, 401);
+  assert(!said.join().includes(old) && !said.join().includes(props.KEY) && !said.join().includes(props.TIMER_KEY), "keys are never printed"); }
 console.log("script tests passed");
