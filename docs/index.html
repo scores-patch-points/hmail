@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>hmail</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2064%2064%22%3E%3Cpath%20fill=%22%23b4a5d8%22%20d=%22M5%2011a7%207%200%200%201%2014%200v46h-9a5%205%200%200%201-5-5z%22/%3E%3Cpath%20fill=%22%238d79bf%22%20d=%22M59%2011a7%207%200%200%200-14%200v46h9a5%205%200%200%200%205-5z%22/%3E%3Cpath%20fill=%22%236c559f%22%20d=%22M19%2024l13%205%2013-5v14l-13%205-13-5z%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css">
 <style>
 :root{--bg:#f7f7f5;--card:#fff;--ink:#1a1a1e;--mute:#6f7076;--line:#e8e7e3;--accent:#3a53d9;--accent-ink:#2c40b0;--tint:#eef1fd;--warn:#fff7e8;--warn-line:#f0d9a8;--radius:14px;--shadow:0 1px 2px rgba(20,20,30,.04),0 8px 24px -12px rgba(20,20,30,.10)}
@@ -93,6 +94,7 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
 .name{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:0;color:inherit}.name:hover b{text-decoration:underline}
 .guess{font-style:italic;font-weight:500}
+.logo{width:1.35em;height:1.35em;vertical-align:-.3em;margin-right:.3em}
 .figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
@@ -114,6 +116,7 @@ const hosted = !!window.MAILER_PAGE; // set in the copy the mailer serves; false
 let server = hosted ? "" : localStorage.getItem("server") || "";
 // A Google Script of your own: the key travels in the request, as plain text so the browser sends it straight.
 const isScript = () => /^https:\/\/script\.google\.com\/.+\/exec$/.test(server);
+const logo = () => el("img", { class: "logo", alt: "", src: document.querySelector('link[rel="icon"]').href });
 // Signed out anywhere means back to the start: nothing of yours stays on screen, and whoever asked stops there.
 async function api(path, body) {
   const out = await request(path, body);
@@ -259,7 +262,7 @@ function start(message) {
   make.hidden = true;
   // The button shows only while the pipe it needs is answering.
   fetch(PIPE.replace(/^ws/, "http") + "health").then((r) => { make.hidden = !r.ok; }).catch(() => {});
-  app.replaceChildren(el("header", {}, el("h1", {}, icon("envelope-simple"), "hmail")), connectCard(), signIn, make);
+  app.replaceChildren(el("header", {}, el("h1", {}, logo(), "hmail")), connectCard(), signIn, make);
 }
 
 function claimStep(made) {
@@ -286,7 +289,7 @@ function readAddress() {
 function topbar() {
   const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
   const tab = (to, name, label) => isScript() && to !== "contacts" ? "" : el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
-  return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, icon("envelope-simple"), "hmail"),
+  return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, logo(), "hmail"),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
     el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); view = "home"; load(); } }, "Sign out"));
