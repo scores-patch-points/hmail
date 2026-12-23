@@ -101,7 +101,7 @@ button.brand{border:0;background:none;padding:4px 8px 4px 0;font-size:18px;font-
 .stats button.card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;font:inherit}.stats button.card b{font-size:28px}
 .switch{display:flex;gap:10px;align-items:center;margin:8px 0}.switch input{width:auto;margin:0}
 .side .switch{margin:4px 0;font-size:13px;overflow-wrap:anywhere}.side .switch small{margin-left:auto}
-header.account{gap:14px;align-items:baseline}header.account h1{flex:none;font-size:34px;font-weight:750;letter-spacing:-.035em;color:var(--accent)}header.account small{flex:1}.steps li{margin:10px 0}#inbox{margin-top:22px}.pager{display:flex;gap:14px;align-items:center;justify-content:center;padding:12px}.pager button:disabled{opacity:.35;cursor:default}.gmail{display:grid;grid-template-columns:170px minmax(0,1fr);gap:16px;align-items:start}.gmail .side{position:sticky;top:12px}.mailsearch{width:100%;margin:0 0 10px;border-radius:999px;padding:11px 18px}.mails{padding:4px 0;overflow:hidden}
+header.account{gap:14px;align-items:baseline}header.account h1{flex:none;font-size:34px;font-weight:750;letter-spacing:-.035em;color:var(--accent)}header.account small{flex:1}.steps li{margin:10px 0}.code{font:600 20px ui-monospace,monospace;letter-spacing:.06em;user-select:all;word-break:break-all}#inbox{margin-top:22px}.pager{display:flex;gap:14px;align-items:center;justify-content:center;padding:12px}.pager button:disabled{opacity:.35;cursor:default}.gmail{display:grid;grid-template-columns:170px minmax(0,1fr);gap:16px;align-items:start}.gmail .side{position:sticky;top:12px}.mailsearch{width:100%;margin:0 0 10px;border-radius:999px;padding:11px 18px}.mails{padding:4px 0;overflow:hidden}
 .mail{display:grid;grid-template-columns:190px minmax(0,1fr) auto;gap:14px;width:100%;text-align:left;justify-content:stretch;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 16px;font-weight:400;background:#f7f7f5}.mail:hover{box-shadow:0 1px 6px rgba(0,0,0,.14);position:relative;background:#f7f7f5}.mail>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mail>b{font-weight:400}.mail small{color:var(--mute);font-size:14px}.mail time{font-size:12.5px;color:var(--mute)}
 .mail.unread{background:var(--card)}.mail.unread>b,.mail.unread>span>span,.mail.unread time{font-weight:700;color:var(--ink)}.older{margin:6px auto;display:flex}
 .mailbar{display:flex;gap:6px;align-items:center;margin:-6px -6px 10px;flex-wrap:wrap}.letters h2{font-weight:500;font-size:21px}.letter{border-top:1px solid var(--line);padding:10px 0}.letterhead{display:flex;gap:12px;align-items:center;width:100%;text-align:left;border:0;padding:4px 0;font-weight:400;justify-content:flex-start;background:none}.letterhead .from{display:flex;flex-direction:column;flex:1;min-width:0}.letterhead small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.letterhead time{font-size:12px;color:var(--mute)}.letterbody{display:block;width:100%;border:0;background:#fff;color-scheme:light;min-height:60px;margin:8px 0}.reply{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}.reply textarea{border:0;width:100%;resize:vertical}
@@ -171,7 +171,7 @@ function start(message) {
       if (!SCRIPT.test(to)) return (status.textContent = "Paste the address that ends in /exec.");
       sessionStorage.setItem("signing", "1");
       location.href = to;
-    }, "primary")), status));
+    }, "primary")), el("button", { type: "button", class: "plain", onclick: () => recoverScreen() }, "Google not working? Open with a recovery code"), status));
 }
 
 
@@ -193,7 +193,7 @@ function topbar() {
   return el("nav", { class: "top", "aria-label": "Main" }, el("button", { type: "button", class: "brand", "aria-label": "hmail home", onclick: () => go("home") }, wordmark()),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); localStorage.removeItem("accounts"); letter.rooms.clear(); letter.held = null; Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.next = 0; mailbox.more = false; mailbox.words = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); localStorage.removeItem("accounts"); localStorage.removeItem("recovery"); localStorage.removeItem("recovery-at"); letter.rooms.clear(); letter.held = null; Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.next = 0; mailbox.more = false; mailbox.words = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -309,8 +309,125 @@ const Kept = (() => {
     return all;
   };
   const drop = (name) => { key = null; log = new Uint8Array(); records = 0; turn = turn.then(() => at("readwrite", (s) => s.delete(name))).catch(() => {}); return turn; };
-  return { open, add, drop, snapshot, restore };
+  const everything = async () => { await turn; return key && log.length ? Pharos.fold(log, key) : null; };
+  return { open, add, drop, snapshot, restore, everything };
 })();
+
+// ---- hyphae ----
+// A second copy that needs no Google: sealed here under your recovery code, kept by the hyphae relay, which cannot read it.
+// The relay holds it in memory only, so it is sent again whenever the relay no longer has it.
+const Hyphae = (() => {
+  const RELAY = "https://hyphae.social/relay", LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ", enc = new TextEncoder();
+  const hex = (u) => [...u].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const sha = async (text) => new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+  const code = () => [...crypto.getRandomValues(new Uint8Array(25))].map((b) => LETTERS[b & 31]).join("").replace(/(.{5})(?=.)/g, "$1-");
+  // Forgiving about how it was typed back in.
+  const tidy = (typed) => String(typed).toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, "");
+  async function doors(typed) {
+    const c = tidy(typed);
+    const space = await crypto.subtle.importKey("raw", await sha("hmail-hyphae-space\0" + c), "HKDF", false, ["deriveBits"]);
+    const pass = hex(new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: enc.encode("eodb-relay-box/1"), info: enc.encode(new URL(RELAY).origin) }, space, 256)));
+    return { pass, box: hex(await sha("eodb-box/1|" + pass)), key: await Pharos.keyFrom("vault\0" + c) };
+  }
+  const call = (door, path, opts = {}) => fetch(RELAY + path, { ...opts, headers: { ...opts.headers, "x-relay-pass": door.pass } });
+  // The relay may ask for a little work before it takes a new box, so that nobody can flood it.
+  async function work(door, name, size, { bits, hour }) {
+    if (!(bits <= 22)) throw new Error("The relay is too busy just now.");
+    const zeros = (h) => { let n = 0; for (const b of h) { if (b) return n + Math.clz32(b) - 24; n += 8; } return n; };
+    for (let i = 0; ; i += 512) {
+      const tried = await Promise.all(Array.from({ length: 512 }, (_, j) => sha("foldbase-work/1|" + door.box + "|" + size + "|" + hour + "|" + name + "|" + (i + j).toString(36))));
+      const hit = tried.findIndex((h) => zeros(h) >= bits);
+      if (hit >= 0) return hour + "." + (i + hit).toString(36);
+    }
+  }
+  async function put(door, name, bytes) {
+    const path = "/o/" + encodeURIComponent(name);
+    let r = await call(door, path, { method: "PUT", body: bytes });
+    for (let tries = 0; r.status === 428 && tries < 3; tries++) r = await call(door, path, { method: "PUT", body: bytes, headers: { "x-relay-work": await work(door, name, bytes.length, (await r.json()).work) } });
+    return r;
+  }
+  const names = async (door) => { const r = await call(door, "/o"); if (!r.ok) throw new Error("The relay did not answer."); return (await r.json()).filter((n) => n.startsWith("v/")).sort(); };
+  async function push(typed, value) {
+    const door = await doors(typed), bytes = await Pharos.append(new Uint8Array(), door.key, value), name = "v/" + String(Date.now()).padStart(15, "0");
+    let r = await put(door, name, bytes);
+    // Old copies fill the box in time: empty it and put the newest back.
+    if (r.status === 413 || r.status === 507) { await call(door, "/o", { method: "DELETE" }); r = await put(door, name, bytes); }
+    if (!r.ok) throw new Error("The relay would not take the copy (" + r.status + ").");
+    return bytes.length;
+  }
+  async function pull(typed) {
+    const door = await doors(typed), all = await names(door);
+    if (!all.length) return null;
+    const r = await call(door, "/o/" + encodeURIComponent(all.at(-1)));
+    if (!r.ok) throw new Error("The relay did not answer.");
+    return Pharos.fold(new Uint8Array(await r.arrayBuffer()), door.key);
+  }
+  return { code, tidy, push, pull, held: async (typed) => (await names(await doors(typed))).length > 0 };
+})();
+// ---- end of hyphae ----
+let copiedUp = "";
+async function hyphae(now) {
+  const code = localStorage.getItem("recovery");
+  if (!code || !isScript() || !store) return "";
+  const all = await Kept.everything();
+  if (!all?.meta) return "";
+  const what = JSON.stringify([[...all.rows.values()].map(mark), [...all.mail.keys()], [...all.letters.keys()], all.meta.s.profile]);
+  if (!now && what === copiedUp && (await Hyphae.held(code))) return "";
+  const { sender, profile: mine } = all.meta.s;
+  await Hyphae.push(code, { meta: { s: { sender, profile: mine }, at: new Date().toISOString() }, rows: Object.fromEntries(all.rows), mail: Object.fromEntries(all.mail), letters: Object.fromEntries(all.letters) });
+  copiedUp = what;
+  localStorage.setItem("recovery-at", new Date().toISOString());
+  return "ok";
+}
+function hyphaeCard() {
+  const code = localStorage.getItem("recovery"), said = el("p", { class: "mute", role: "status" });
+  const last = localStorage.getItem("recovery-at");
+  said.textContent = code ? (last ? "Last copy sent " + new Date(last).toLocaleString() + "." : "No copy sent yet.") : "";
+  const send = async () => { said.textContent = "Sending a sealed copy…"; try { said.textContent = (await hyphae(true)) ? "Copy sent." : "Nothing to copy yet."; } catch (e) { said.textContent = e.message || "Could not reach hyphae."; } };
+  return el("div", { class: "card" }, el("h2", {}, "Open without Google"),
+    el("p", { class: "mute" }, "Keeps a sealed copy of your contacts, mail list and recently opened messages on the hyphae relay. Only your recovery code opens it."),
+    code ? el("details", {}, el("summary", {}, "Show my recovery code"), el("p", { class: "code" }, code), el("p", { class: "mute" }, "Write it down and keep it safe. Nobody can get it back for you, and anyone who has it can read the copy. To open the copy on another device, go to " + location.origin + location.pathname + "#recover")) : "",
+    el("div", { class: "row" }, code ? button("arrows-clockwise", "Send a copy now", send, "plain") : button("key", "Make my recovery code", async () => { localStorage.setItem("recovery", Hyphae.code()); profileView(); await hyphae(true).catch(() => {}); profileView(); }, "primary")),
+    said);
+}
+function recoverScreen(message) {
+  clearTimeout(timer);
+  const box = el("input", { autocomplete: "off", spellcheck: "false", placeholder: "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", "aria-label": "Recovery code" });
+  const said = el("p", { class: "mute", role: "alert" }, message || "");
+  app.replaceChildren(el("header", {}, el("h1", {}, wordmark())), el("form", { class: "card login", onsubmit: async (e) => {
+    e.preventDefault();
+    if (Hyphae.tidy(box.value).length !== 25) return (said.textContent = "The code is 25 letters and numbers.");
+    said.textContent = "Fetching your copy…";
+    try { const all = await Hyphae.pull(box.value); if (!all) return (said.textContent = "Nothing is held for that code right now. Open hmail on a device that has it, and it is sent again."); recovered(all); }
+    catch { said.textContent = "Could not open a copy with that code."; }
+  } }, el("label", {}, "Recovery code", box), el("div", { class: "row" }, el("button", { type: "submit", class: "primary" }, "Open my copy")), said));
+}
+// What came back is shown to read, and kept nowhere on this device.
+function recovered(all) {
+  const mail = [...all.mail.values()].sort((a, b) => b.at.localeCompare(a.at)), people_ = [...all.rows.values()].sort((a, b) => (b.heard || "").localeCompare(a.heard || ""));
+  let tab = "mail", words = "", at = 0;
+  const list = el("div", { class: "card mails" }), turn = el("div", { class: "row pager" }), open = el("div", {});
+  const draw = () => {
+    const rows = (tab === "mail" ? mail : people_).filter((x) => JSON.stringify(x).toLowerCase().includes(words.toLowerCase()));
+    list.replaceChildren(...rows.slice(at, at + 50).map((x) => tab === "mail"
+      ? el("button", { type: "button", class: "msg", onclick: () => show(x) }, el("b", {}, x.email), el("span", {}, x.subject), el("time", {}, new Date(x.at).toLocaleDateString()))
+      : el("div", { class: "msg" }, el("b", {}, x.name || x.email), el("span", {}, x.email), el("small", { class: "mute" }, x.type || ""))));
+    const step = (label, by, off) => { const b = el("button", { type: "button", class: "plain", onclick: () => { at += by; draw(); } }, label); b.disabled = off; return b; };
+    turn.replaceChildren(step("Newer", -50, !at), el("span", { class: "mute" }, rows.length ? at + 1 + "–" + Math.min(at + 50, rows.length) + " of " + rows.length : "Nothing"), step("Older", 50, at + 50 >= rows.length));
+  };
+  const show = (t) => {
+    const held = all.letters.get(t.id);
+    open.replaceChildren(el("div", { class: "card letters" }, el("button", { type: "button", class: "plain", onclick: () => open.replaceChildren() }, "Close"), el("h2", {}, t.subject),
+      ...(held ? held.messages.map((m) => el("div", { class: "letter" }, el("b", {}, m.from), letterFrame(m.html))) : [el("p", { class: "mute" }, "The words of this one are not in the copy.")])));
+    open.scrollIntoView();
+  };
+  const search = el("input", { type: "search", class: "mailsearch", placeholder: "Search", "aria-label": "Search" });
+  search.addEventListener("input", () => { words = search.value; at = 0; draw(); });
+  const pick = (name, label) => el("button", { type: "button", class: "plain", onclick: () => { tab = name; at = 0; open.replaceChildren(); draw(); } }, label);
+  app.replaceChildren(el("header", { class: "account" }, el("h1", {}, all.meta?.s.profile?.account || all.meta?.s.sender || "Your copy"), el("small", { class: "mute" }, "Read only · copy from " + new Date(all.meta?.at).toLocaleString())),
+    el("div", { class: "row" }, pick("mail", "Mail (" + mail.length + ")"), pick("people", "Contacts (" + people_.length + ")")), search, open, list, turn);
+  draw();
+}
 
 const setup = (sender, name, label, path) => el("p", {},
   el("a", { class: "btn", target: "_blank", rel: "noreferrer", href: "https://myaccount.google.com/" + path + "?authuser=" + encodeURIComponent(sender || "") }, icon(name), label, icon("arrow-square-out")));
@@ -866,6 +983,7 @@ async function fromScript() {
 let backedUp = "";
 async function backup() {
   if (!isScript() || !localStorage.getItem("token:" + server)) return;
+  hyphae().catch(() => {});
   const what = JSON.stringify([store?.d.contacts.map(mark), mailbox.threads?.map((t) => t.id + t.at), extras()]);
   if (mailbox.loading && backedUp) return;
   if (what === backedUp) return;
@@ -1171,7 +1289,7 @@ function profileView() {
       el("label", {}, "Signature", field("signature", "textarea", { rows: "5", maxlength: "1000", placeholder: "Added to the end of each campaign" })),
       el("div", { class: "row" }, save), said,
       el("p", { class: "mute" }, "Signed in as " + store.s.sender + ". Saving also sends you an email marked DO NOT DELETE that holds these settings.")),
-    accountsCard());
+    accountsCard(), hyphaeCard());
 }
 function scriptHome(d) {
   const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
@@ -1185,6 +1303,7 @@ function scriptHome(d) {
 }
 async function load() {
   clearTimeout(timer);
+  if (location.hash === "#recover") return recoverScreen();
   if (!hosted && !server) return start();
   if (isScript()) return fromScript();
   let s;
