@@ -21,12 +21,13 @@ const threads = [
   { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
 ].map((t) => ({ ...t, getId: () => t.id, getMessages: () => t.messages, isUnread: () => false, moveToArchive: () => archived.push(t.id) }));
 let searches = [], visitor = "", archived = [];
+const records = [];
 const replies = [], drafts = [], outgoing = [];
 const g = {
   console: { log() {} },
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = String(v)), deleteProperty: (k) => delete props[k] }) },
   SpreadsheetApp: { create: () => (books.b1 = book()), openById: () => books.b1 },
-  Utilities: { getUuid: () => crypto.randomUUID(), parseCsv: (t) => t.trim().split(/\r?\n/).map((l) => l.split(",")) },
+  Utilities: { newBlob: (data, type, name) => ({ data, type, name }), getUuid: () => crypto.randomUUID(), parseCsv: (t) => t.trim().split(/\r?\n/).map((l) => l.split(",")) },
   ScriptApp: { getService: () => ({ getUrl: () => "https://script.google.com/macros/s/x/exec" }) },
   Session: { getEffectiveUser: () => ({ getEmail: () => ME }), getActiveUser: () => ({ getEmail: () => visitor }) },
   HtmlService: { createHtmlOutput: (html) => ({ html, setTitle() { return this; } }) },
@@ -35,7 +36,10 @@ const g = {
   GmailApp: {
     search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
-    createDraft: (to, subject, body) => drafts.push({ to, subject, body }),
+    createDraft: (to, subject, body, opts) => opts?.attachments
+      ? { send: () => { records.push({ to, subject, file: opts.attachments[0] }); return { getThread: () => ({ addLabel() {}, markRead() {}, moveToArchive() {} }) }; } }
+      : drafts.push({ to, subject, body }),
+    getUserLabelByName: () => null, createLabel: (name) => name,
     sendEmail: (to, subject, body, opts) => outgoing.push({ to, subject, body, ...opts }),
     getThreadById: (id) => threads.find((t) => t.id === id),
     getMessageById: (id) => threads.flatMap((t) => t.messages).find((m) => m.getId() === id),
@@ -171,5 +175,12 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.equal(ask("keep", { sealed }).ok, true);
   assert.equal(ask("kept").sealed, sealed);
   assert.match(ask("keep", { sealed: "=HYPERLINK(1)" }).error, /cannot/);
+}
+// Each finished send leaves its data on a message to yourself.
+{
+  assert(records.length > 0);
+  const last = records.at(-1), data = JSON.parse(last.file.data);
+  assert.equal(last.to, ME); assert.equal(last.file.name, "hmail-campaign-" + data.id + ".json");
+  assert(data.people.some((p) => p.status === "sent"));
 }
 console.log("script tests passed");
