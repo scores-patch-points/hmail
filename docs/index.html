@@ -7,7 +7,8 @@
 :root{--bg:#f7f7f5;--card:#fff;--ink:#1a1a1e;--mute:#6f7076;--line:#e8e7e3;--accent:#7c2cf0;--accent-ink:#5b16c4;--tint:#eef1fd;--warn:#fff7e8;--warn-line:#f0d9a8;--radius:14px;--shadow:0 1px 2px rgba(20,20,30,.04),0 8px 24px -12px rgba(20,20,30,.10)}
 *{box-sizing:border-box}
 body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
-main{max-width:960px;margin:0 auto;padding:32px 24px 64px}
+html{scrollbar-gutter:stable}
+main{max-width:1180px;margin:0 auto;padding:32px 24px 64px}
 header{display:flex;align-items:center;gap:12px;margin-bottom:28px;flex-wrap:wrap}
 header h1{font-size:22px;font-weight:650;letter-spacing:-.02em;margin:0;flex:1;display:flex;gap:10px;align-items:center}
 header h1 i{color:var(--accent)}
@@ -98,6 +99,7 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 .wordmark .logo{width:.92em;height:.92em;vertical-align:-.08em;margin-right:.04em}
 button.brand{border:0;background:none;padding:4px 8px 4px 0;font-size:18px;font-weight:700;box-shadow:none}button.brand:hover{background:none}
 .stats button.card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;font:inherit}.stats button.card b{font-size:28px}
+.switch{display:flex;gap:10px;align-items:center;margin:8px 0}.switch input{width:auto;margin:0}
 .figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
@@ -303,6 +305,32 @@ const Pharos = (() => {
   }
   return { keyFrom, append, backward, fold };
 })();
+// ---- who is who ----
+// Everyone is taken to be a client unless they look like someone selling to you. "Marketing" is them marketing to you.
+const FREE = /^(gmail|googlemail|yahoo|ymail|rocketmail|hotmail|outlook|live|msn|aol|icloud|me|mac|proton|protonmail|comcast|att|sbcglobal|bellsouth|verizon|cox|charter|earthlink|mindspring|windstream)\.(com|net|me)$/;
+const SELLERS = /(^|\.)(amazon|google|apple|microsoft|intuit|yelp|uber|lyft|facebook|facebookmail|meta|instagram|linkedin|twitter|paypal|stripe|squareup|shopify|godaddy|wix|squarespace|mailchimp|hubspot|salesforce|zoom|dropbox|adobe|docusign|indeed|ziprecruiter|hertz|avis|budget|nationalcar|enterprise|delta|united|southwest|aa|spirit|flyfrontier|frontier|jetblue|alaskaair|allegiant|allegiantair|hawaiianairlines|suncountry|flybreeze|aircanada|britishairways|lufthansa|klm|airfrance|emirates|amtrak|greyhound|expedia|booking|hotels|airbnb|priceline|kayak|orbitz|travelocity|tripadvisor|marriott|hilton|ihg|hyatt|choicehotels|wyndham|chase|jpmorgan|bankofamerica|wellsfargo|capitalone|americanexpress|allstate|geico|progressive|theupsstore|ups|fedex|usps|walmart|target|costco|homedepot|lowes|staples|loves)\.(com|co|net)$|chevrolet|chevy|toyota|nissan|honda|dodge|chrysler|autonation|motors?\.|airlines?\.|airways\./;
+const ROBOT = /^(no-?reply|do-?not-?reply|newsletter|news|marketing|promo(tion)?s?|offers?|deals|notifications?|mailer(-daemon)?|bounces?|unsubscribe)([._+-].*)?@/;
+const SOURCES = [["gov", "Government"], ["org", "Non-profits"], ["edu", "Schools"], ["business", "Businesses"], ["personal", "Personal email"]];
+function sourceOf(email) {
+  const d = email.split("@")[1] || "";
+  return /\.(gov|mil)$|(^|\.)state\.[a-z]{2}\.us$|\.us$/.test(d) ? "gov" : /\.org$/.test(d) ? "org" : /\.edu$/.test(d) ? "edu" : FREE.test(d) ? "personal" : "business";
+}
+const RECENT = 1095 * 864e5;
+function classify(rows, settings = {}, now = Date.now()) {
+  const off = new Set(settings.off || []), never = settings.never || [];
+  return rows.map((c) => {
+    const email = c.email.toLowerCase(), d = email.split("@")[1] || "", talks = c.talks || 0;
+    // A known seller (an airline, a car maker) is never a client. Otherwise, someone you have corresponded with is not a marketer for having sent one bulk mail.
+    const markets = never.some((x) => d === x || d.endsWith("." + x)) || SELLERS.test(d) || (!talks && (c.bulk || ROBOT.test(email)));
+    const kept = c.type === "Service" || c.type === "Partner / Vendor";
+    const client = !markets && !kept && !off.has(sourceOf(email));
+    const lists = (c.lists || "").split("\n").filter((l) => l && !["Clients", "Active clients", "Marketing", "All"].includes(l));
+    if (markets) lists.push("Marketing");
+    if (client && !lists.includes("Bouncy")) { lists.push("Clients"); if (c.heard && now - Date.parse(c.heard) < RECENT) lists.push("Active clients"); }
+    return { ...c, type: client ? "Client" : markets ? "Marketing" : kept ? c.type : "", lists: lists.join("\n") };
+  });
+}
+// ---- end of who is who ----
 // How present someone is: how much you have talked, fading by half every six months, and more if it is your turn.
 const activation = (c, now = Date.now()) => (c.heard ? Math.log2(2 + (c.talks || 0)) * 2 ** (-Math.max(0, now - Date.parse(c.heard)) / (180 * 864e5)) : 0) + (c.waiting ? 1 : 0);
 // The same short mark the script makes of a row, so that only rows that differ are sent.
@@ -424,7 +452,7 @@ async function person() {
   if (view !== "person" || opened !== who) return;
   if (d.error) return page([back, [who]], el("div", { class: "card" }, d.error));
   // Who they are comes from the contacts just read, which may be newer than the mail kept for them.
-  const c = (isScript() && store?.d.contacts.find((x) => x.email === who)) || d.contact || {}, guessed = !known(c) && guessName(who), name = known(c) || guessed || who, list = el("div", { class: "card thread" }), older = el("div", { class: "row pager" });
+  const c = (isScript() && store && seen().contacts.find((x) => x.email === who)) || d.contact || {}, guessed = !known(c) && guessName(who), name = known(c) || guessed || who, list = el("div", { class: "card thread" }), older = el("div", { class: "row pager" });
   const row = (at, from, subject, extra, onclick) => el("button", { type: "button", class: "msg", onclick },
     el("span", { class: "tag" + (from === "You" ? " type" : "") }, from), el("b", {}, subject), el("small", { class: "mute" }, extra), el("time", {}, new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })));
   const letter = (m) => {
@@ -790,14 +818,31 @@ function compose(s) {
   refresh();
 }
 
+// What is shown: the rows as the script has them, read through your settings.
+let lens = { from: null, out: null };
+const seen = () => (lens.from === store.d ? lens.out : (lens = { from: store.d, out: { ...store.d, contacts: classify(store.d.contacts, store.d.settings) } }).out);
+async function setSources(changes) {
+  store = { ...store, d: { ...store.d, settings: { off: [], never: [], ...store.d.settings, ...changes } } };
+  paint();
+  const r = await api("settings", store.d.settings);
+  if (r.error) alert(r.error);
+}
+function sources(d) {
+  const set = { off: [], never: [], ...d.settings }, count = (k) => d.contacts.filter((c) => sourceOf(c.email.toLowerCase()) === k).length;
+  const never = el("textarea", { rows: "3", "aria-label": "Domains that are never clients", placeholder: "example.com, one per line" }); never.value = set.never.join("\n");
+  return el("div", { class: "card" }, el("h2", {}, icon("funnel"), " Sources"), el("p", { class: "mute" }, "Switched on, a source counts as clients. Switched off, its people stay in your contacts."),
+    ...SOURCES.map(([key, label]) => { const box = el("input", { type: "checkbox" }); box.checked = !set.off.includes(key); box.addEventListener("change", () => setSources({ off: box.checked ? set.off.filter((k) => k !== key) : [...set.off, key] })); return el("label", { class: "switch" }, box, el("span", {}, label), el("small", { class: "mute" }, String(count(key)))); }),
+    el("label", {}, "These domains are marketing to you, never clients", never),
+    el("div", { class: "row" }, button("check", "Save domains", () => setSources({ never: never.value.toLowerCase().split(/[\s,]+/).map((x) => x.replace(/^.*@/, "")).filter((x) => x.includes(".")) }))));
+}
 function paint() {
   if (view !== "contacts" && view !== "person") view = "home";
   sender = store.s.sender;
   if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
   app.classList.toggle("wide", view === "contacts");
   if (view === "person") return person();
-  if (view === "contacts") return contacts(store.d, store.s);
-  scriptHome(store.d);
+  if (view === "contacts") return contacts(seen(), store.s);
+  scriptHome(seen());
 }
 const typing = () => document.activeElement.matches("input, textarea, select");
 // What this browser already holds, read once each time the app opens.
@@ -853,7 +898,7 @@ async function fetchPerson(who) {
 }
 // The fifty most present people are fetched before they are asked for, one at a time.
 async function ahead() {
-  const top = [...(store?.d.contacts || [])].filter((c) => activation(c) > 0).sort((x, y) => activation(y) - activation(x)).slice(0, 50);
+  const top = (store ? seen().contacts : []).filter((c) => c.type !== "Marketing" && activation(c) > 0).sort((x, y) => activation(y) - activation(x)).slice(0, 50);
   for (const c of top) {
     if (!store || !localStorage.getItem("token:" + server)) return;
     if (people.get(c.email)?.stamp !== stamp(c.email)) await fetchPerson(c.email).catch(() => {});
@@ -864,11 +909,12 @@ function scriptHome(d) {
   const inList = (l) => d.contacts.filter((c) => (c.lists || "").split("\n").includes(l)).length;
   page([], el("header", {}, el("h1", {}, icon("house"), "Home")), el("div", { class: "stats" },
     tile("users", "People", d.contacts.length, {}),
+    tile("buildings", "Clients", inList("Clients"), { list: "Clients" }),
     tile("handshake", "Active clients", inList("Active clients"), { list: "Active clients" }),
     tile("clock", "Waiting on you", d.contacts.filter((c) => c.waiting).length, { waiting: true }),
-    tile("megaphone", "Marketing", inList("Marketing"), { list: "Marketing" }),
+    tile("megaphone", "Marketing to you", inList("Marketing"), { list: "Marketing" }),
     tile("question", "Unconfirmed", inList("Unconfirmed"), { list: "Unconfirmed" }),
-    tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })));
+    tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })), sources(store.d));
 }
 async function load() {
   clearTimeout(timer);
