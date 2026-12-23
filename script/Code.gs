@@ -712,7 +712,7 @@ function send_(id, code, hidden) {
       }
     } catch (e) {
       // Google's daily allowance is used up: nothing in hand went. It all waits, and the timer tries again.
-      if (/too many times|quota/i.test(String(e.message || e))) {
+      if (/too many times|quota|operation not allowed|recipients per message/i.test(String(e.message || e))) {
         var unsent = batch.filter(function (r) { return r.status === 'sending'; });
         unsent.forEach(function (r) { r.status = 'queued'; r.at = ''; r.mark = ''; });
         patch_('Sends', rows, batch);
@@ -745,13 +745,13 @@ function send_(id, code, hidden) {
   if (sent) history_();
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0, carries: by === 'timer' };
 }
-// A message naming more than fifty is refused whole, so none of those people got it and they can wait again.
+// A hidden-copy message that was refused is refused whole, so none of those people got it and they can wait again.
 // Only such a group is touched: one person marked "unsure" may well have been sent to.
 function requeue_(id) {
   var rows = read_('Sends'), group = {};
   var mine = rows.filter(function (r) { return r.campaign === id && r.status === 'unsure'; });
   mine.forEach(function (r) { group[r.at] = (group[r.at] || 0) + 1; });
-  var back = mine.filter(function (r) { return group[r.at] > 50; });
+  var back = mine.filter(function (r) { return group[r.at] >= 50; });
   back.forEach(function (r) { r.status = 'queued'; r.at = ''; r.mark = ''; });
   if (back.length) write_('Sends', rows);
   return { ok: true, count: back.length };
