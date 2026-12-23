@@ -1288,7 +1288,7 @@ function profileView() {
       el("label", {}, "From name on what you send", field("fromName", "input", { maxlength: "80", placeholder: "Your name or business" })),
       el("label", {}, "Signature", field("signature", "textarea", { rows: "5", maxlength: "1000", placeholder: "Added to the end of each campaign" })),
       el("div", { class: "row" }, save), said,
-      el("p", { class: "mute" }, "Signed in as " + store.s.sender + ". Saving also sends you an email marked DO NOT DELETE that holds these settings.")),
+      el("p", { class: "mute" }, "Signed in as " + store.s.sender + ". Your settings are also kept in one draft in your Gmail marked DO NOT DELETE.")),
     accountsCard(), hyphaeCard());
 }
 function scriptHome(d) {

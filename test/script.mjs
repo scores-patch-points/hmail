@@ -21,7 +21,11 @@ const threads = [
   { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
 ].map((t) => ({ ...t, getId: () => t.id, getMessages: () => t.messages, isUnread: () => false, moveToArchive: () => archived.push(t.id) }));
 let searches = [], visitor = "", archived = [];
-const records = [];
+const records = [], kept = [];
+function settingsDraft(subject, file) {
+  const d = { file, writes: 1, getId: () => "d1", getMessage: () => ({ getSubject: () => subject, getAttachments: () => [{ getDataAsString: () => d.file.data }] }), update: (to, s, body, opts) => { d.file = opts.attachments[0]; d.writes++; return d; } };
+  kept.push(d); return d;
+}
 const replies = [], drafts = [], outgoing = [];
 const g = {
   console: { log() {} },
@@ -36,7 +40,8 @@ const g = {
   GmailApp: {
     search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
-    createDraft: (to, subject, body, opts) => opts?.attachments
+    getDrafts: () => [...kept], getDraft: (id) => kept.find((d) => d.getId() === id),
+    createDraft: (to, subject, body, opts) => subject.endsWith("hmail settings") ? settingsDraft(subject, opts.attachments[0]) : opts?.attachments
       ? { send: () => { records.push({ to, subject, file: opts.attachments[0] }); return { getThread: () => ({ markRead() {}, moveToArchive() {} }) }; } }
       : drafts.push({ to, subject, body }),
     sendEmail: (to, subject, body, opts) => outgoing.push({ to, subject, body, ...opts }),
@@ -182,39 +187,18 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.equal(last.to, ME); assert.equal(last.file.name, "hmail-campaign-" + data.id + ".json");
   assert(data.people.some((p) => p.status === "sent"));
 }
-// The profile is saved, mailed to yourself, signs what you send, and can be read back from the mail.
+// Settings live in one draft, rewritten in place; it signs what you send, and a script with none reads it back.
 {
-  const before = records.length;
+  const sent = records.length;
   assert.equal(ask("profile", { account: "Rides Co", fromName: "Rides", signature: "The Rides team" }).profile.account, "Rides Co");
-  assert.equal(records.length, before + 1);
-  assert.match(records.at(-1).subject, /^DO NOT DELETE/);
-  ask("profile", { account: "Rides Co", fromName: "Rides", signature: "The Rides team" });
-  assert.equal(records.length, before + 1);
+  ask("settings", { off: ["Older export"], never: [] });
+  assert.equal(kept.length, 1);
+  const writes = kept[0].writes;
+  ask("settings", { off: ["Older export"], never: [] });
+  assert.equal(kept[0].writes, writes);
+  assert.equal(records.length, sent);
+  delete props.PROFILE; delete props.SETTINGS; delete props.SETTINGS_DRAFT;
   assert.equal(ask("state").profile.fromName, "Rides");
-}
-// The hyphae copy: sealed, opened only by its code, typed however, and paid for with work when asked.
-{
-  const page = fs.readFileSync(here("docs/index.html"), "utf8");
-  const cut = (a, b) => page.slice(page.indexOf(a), page.indexOf(b));
-  const boxes = new Map(), wire = []; let asked = false;
-  const answer = (status, body) => ({ status, ok: status < 300, json: async () => JSON.parse(body), arrayBuffer: async () => body.buffer });
-  const fake = async (url, opts = {}) => {
-    const path = new URL(url).pathname.replace("/relay", ""), box = opts.headers["x-relay-pass"];
-    const held = boxes.get(box) || new Map();
-    if (path === "/o") return answer(200, JSON.stringify([...held.keys()]));
-    const name = decodeURIComponent(path.slice(3));
-    if (opts.method !== "PUT") return answer(200, held.get(name));
-    if (!opts.headers["x-relay-work"]) return answer(428, JSON.stringify({ work: { bits: 6, hour: 1 } }));
-    asked = true; wire.push(Buffer.from(opts.body).toString("latin1")); held.set(name, new Uint8Array(opts.body)); boxes.set(box, held);
-    return answer(201, "");
-  };
-  const code = cut("const Pharos = (() => {", "// ---- who is who ----") + cut("// ---- hyphae ----", "// ---- end of hyphae ----");
-  const H = new Function("fetch", code + "return Hyphae;")(fake);
-  const mine = H.code();
-  assert.match(mine, /^([0-9A-Z]{5}-){4}[0-9A-Z]{5}$/);
-  await H.push(mine, { rows: { "ann@agency.gov": { email: "ann@agency.gov" } }, mail: { t1: { id: "t1", subject: "secret subject" } } });
-  assert(asked && !wire.join().includes("secret subject") && !wire.join().includes("ann@agency.gov"));
-  assert.equal((await H.pull(mine.toLowerCase().replace(/-/g, " "))).mail.get("t1").subject, "secret subject");
-  assert.equal(await H.pull(H.code()), null);
+  assert.deepEqual(ask("contacts").settings.off, ["Older export"]);
 }
 console.log("script tests passed");

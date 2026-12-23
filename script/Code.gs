@@ -234,7 +234,7 @@ function contacts_() {
   var found = judge(values_(traces), people.map(function (c) { return c.email; }), Date.now());
   return {
     history: p.getProperty('SYNC_AT') ? { at: p.getProperty('SYNC_AT'), more: !!p.getProperty('SYNC_MORE') } : null,
-    historyError: p.getProperty('SYNC_ERROR'), settings: JSON.parse(p.getProperty('SETTINGS') || '{}'), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
+    historyError: p.getProperty('SYNC_ERROR'), settings: saved_(), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
     contacts: people.map(function (c) {
       var h = found.get(c.email), m = measured[c.email.toLowerCase()] || { talks: 0, heard: '', waiting: false };
       return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting, bulk: !!traces[c.email.toLowerCase() + ' bulk'],
@@ -409,8 +409,14 @@ function settings_(body) {
   save_({ off: words(body.off, /^[^\n;<>]{1,160}$/), never: words(body.never, /^[a-z0-9.-]{1,80}$/), sheets: now.sheets || [] });
   return { ok: true };
 }
-function saved_() { return JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}'); }
-function save_(settings) { PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify(settings).slice(0, 9000)); }
+function saved_() { restore_(); return JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}'); }
+function save_(settings) {
+  var p = PropertiesService.getScriptProperties(), next = JSON.stringify(settings).slice(0, 9000);
+  if (p.getProperty('SETTINGS') === next) return;
+  p.setProperty('SETTINGS', next);
+  // The change stands even if the copy in your mail cannot be written.
+  try { keepSettings_(profile_(), settings); } catch (e) { console.log('Settings not copied to mail: ' + e); }
+}
 function sources_(c) { return String(c.sources || '').split(';').map(function (s) { return s.trim(); }).filter(String); }
 // A Google Sheet as a source: its first tab, with an Email column or just addresses anywhere in it.
 function readSheet_(url) {
@@ -510,13 +516,15 @@ function send_(id, code) {
   if (!waiting.length || room <= 0) record_(c, rows);
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
 }
-// Campaigns and your profile are also kept as files on messages in your own mail, marked DO NOT DELETE.
+// Each campaign is also kept as a file on a message in your own mail, marked DO NOT DELETE.
 // Each is read and archived with no label, so it stays out of the way and is not tidied up by mistake.
 function file_(subject, name, data) {
   var file = Utilities.newBlob(JSON.stringify(data), 'application/json', name);
-  var thread = GmailApp.createDraft(me_(), 'DO NOT DELETE - ' + subject, 'DO NOT DELETE. hmail keeps its data in the file on this message.', { attachments: [file] }).send().getThread();
+  var message = GmailApp.createDraft(me_(), 'DO NOT DELETE - ' + subject, 'DO NOT DELETE. hmail keeps its data in the file on this message.', { attachments: [file] }).send();
+  var thread = message.getThread();
   thread.markRead();
   thread.moveToArchive();
+  return message.getId();
 }
 // A failure here never makes a send look failed.
 function record_(c, rows) {
@@ -525,24 +533,41 @@ function record_(c, rows) {
       people: rows.filter(function (r) { return r.campaign === c.id; }).map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) });
   } catch (e) { console.log('Campaign record not saved: ' + e); }
 }
-// Your profile. A new copy of the script with none of its own reads the last one back from your mail.
-function profile_() {
-  var p = PropertiesService.getScriptProperties(), held = p.getProperty('PROFILE');
-  if (held) return JSON.parse(held);
+// All your settings live in one draft in your own Gmail, rewritten in place each time something changes.
+var SETTINGS_SUBJECT = 'DO NOT DELETE - hmail settings';
+function settingsDraft_() {
+  var id = PropertiesService.getScriptProperties().getProperty('SETTINGS_DRAFT');
+  if (id) { try { return GmailApp.getDraft(id); } catch (e) { console.log('The settings draft is gone; looking for another.'); } }
+  return GmailApp.getDrafts().filter(function (d) { return d.getMessage().getSubject() === SETTINGS_SUBJECT; })[0] || null;
+}
+function keepSettings_(profile, settings) {
+  var file = Utilities.newBlob(JSON.stringify({ profile: profile, settings: settings }), 'application/json', 'hmail-settings.json');
+  var body = 'DO NOT DELETE and do not send. hmail keeps your settings in the file on this draft.';
+  var draft = settingsDraft_();
+  draft = draft ? draft.update(me_(), SETTINGS_SUBJECT, body, { attachments: [file] }) : GmailApp.createDraft(me_(), SETTINGS_SUBJECT, body, { attachments: [file] });
+  PropertiesService.getScriptProperties().setProperty('SETTINGS_DRAFT', draft.getId());
+}
+// A new copy of the script with no settings of its own reads them back from that draft.
+function restore_() {
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('PROFILE')) return;
   var found = {};
   try {
-    var threads = GmailApp.search('subject:"hmail profile" from:me', 0, 1);
-    var messages = threads.length ? threads[0].getMessages() : [];
-    if (messages.length) found = JSON.parse(messages[messages.length - 1].getAttachments()[0].getDataAsString());
-  } catch (e) { console.log('Profile not read back: ' + e); }
-  p.setProperty('PROFILE', JSON.stringify(found));
-  return found;
+    var draft = settingsDraft_();
+    if (draft) found = JSON.parse(draft.getMessage().getAttachments()[0].getDataAsString());
+  } catch (e) { console.log('Settings not read back: ' + e); }
+  p.setProperty('PROFILE', JSON.stringify(found.profile || {}));
+  if (found.settings && !p.getProperty('SETTINGS')) p.setProperty('SETTINGS', JSON.stringify(found.settings));
+}
+function profile_() {
+  restore_();
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('PROFILE') || '{}');
 }
 function setProfile_(body) {
   var line = function (x) { return String(x || '').replace(/[\r\n<>]/g, '').trim().slice(0, 80); };
   var next = { account: line(body.account), fromName: line(body.fromName), signature: String(body.signature || '').trim().slice(0, 1000) };
   if (JSON.stringify(next) !== JSON.stringify(profile_())) {
-    file_('hmail profile', 'hmail-profile.json', next);
+    keepSettings_(next, saved_());
     PropertiesService.getScriptProperties().setProperty('PROFILE', JSON.stringify(next));
   }
   return { ok: true, profile: next };
