@@ -363,4 +363,10 @@ console.log("came-back test passed");
   assert.deepEqual(gone.map((m) => m.bcc.split(",").length), [50, 10]);
   assert(!gone[0].htmlBody.includes("?o="), "no tracking picture");
 }
+{
+  const made = ask("draft", { subject: "Hidden", text: "Hi", emails: Array.from({ length: 500 }, (_, i) => "h" + i + "@q.org"), approved: true, track: true });
+  const before = outgoing.length, out = ask("send", { id: made.id, hidden: true });
+  assert.equal(out.ok, true);
+  assert.deepEqual(outgoing.slice(before).map((m) => m.bcc.split(",").length), [450, 50].map((n) => Math.min(n, out.sent)).slice(0, outgoing.length - before));
+}
 console.log("limit fallback test passed");

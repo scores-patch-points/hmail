@@ -81,7 +81,7 @@ function route_(name, query, body) {
   if (name === 'profile') return setProfile_(body);
   if (name === 'schedule') return schedule_(body);
   if (name === 'cancel') return cancel_(String(body.id || ''));
-  if (name === 'send') return send_(String(body.id || ''), String(body.code || ''));
+  if (name === 'send') return send_(String(body.id || ''), String(body.code || ''), !!body.hidden);
   if (name === 'outbox') {
     // Opens that have arrived since the history was last written are added to it.
     if (String(tab_('Opens').getLastRow()) !== (PropertiesService.getScriptProperties().getProperty('OPENS_KEPT') || String(tab_('Opens').getLastRow()))) locked_(history_);
@@ -677,7 +677,8 @@ function message_html_(text, sig, mark, html) {
 function words_(c, mark) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '')) + footer_(mark); }
 // Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.
 // A row is marked before its mail goes, so a failed run cannot send it twice.
-function send_(id, code) {
+// "hidden" sends big hidden-copy messages at once, when asked for: 450 is under Gmail's 500 outside addresses a message.
+function send_(id, code, hidden) {
   var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
   if (!c) return { error: 'That campaign is gone.' };
   if (c.status === 'stopped') return { error: 'That campaign was cancelled.' };
@@ -687,7 +688,7 @@ function send_(id, code) {
     tidy_(c.review);
   }
   try { unsubscribed_(); } catch (e) { console.log('Unsubscribe mail not looked at this time: ' + e); }
-  var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, bulk = false, room = cap_() - today_();
+  var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, bulk = !!hidden, room = cap_() - today_();
   if (Number(c.per)) {
     var since = new Date(Date.now() - 864e5).toISOString();
     room = Math.min(room, Number(c.per) - rows.filter(function (r) { return r.campaign === id && r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length);
@@ -698,7 +699,7 @@ function send_(id, code) {
   if (held.length) write_('Sends', rows);
   waiting = waiting.filter(function (r) { return r.status === 'queued'; });
   while (waiting.length && room > 0 && Date.now() - started < BUDGET) {
-    var tracked = c.track && !bulk, batch = waiting.splice(0, Math.min(tracked ? 10 : 50, room)), now = new Date().toISOString(), at = 0;
+    var tracked = c.track && !bulk, batch = waiting.splice(0, Math.min(tracked ? 10 : hidden ? 450 : 50, room)), now = new Date().toISOString(), at = 0;
     batch.forEach(function (r) { r.status = 'sending'; r.at = now; r.mark = ''; if (tracked) r.mark = 'm' + Utilities.getUuid().replace(/-/g, ''); }); patch_('Sends', rows, batch);
     try {
       if (tracked) for (; at < batch.length; at++) {
