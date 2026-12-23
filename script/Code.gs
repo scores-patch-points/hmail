@@ -54,7 +54,7 @@ function doPost(e) {
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
 }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
-function locked_(f) { var lock = LockService.getScriptLock(); lock.waitLock(30000); try { return f(); } finally { lock.releaseLock(); } }
+function locked_(f) { var lock = LockService.getScriptLock(); lock.waitLock(180000); try { return f(); } finally { lock.releaseLock(); } }
 
 function route_(name, query, body) {
   if (name === 'state') return state_();
