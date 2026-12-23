@@ -114,7 +114,17 @@ const hosted = !!window.MAILER_PAGE; // set in the copy the mailer serves; false
 let server = hosted ? "" : localStorage.getItem("server") || "";
 // A Google Script of your own: the key travels in the request, as plain text so the browser sends it straight.
 const isScript = () => /^https:\/\/script\.google\.com\/.+\/exec$/.test(server);
+// Signed out anywhere means back to the start: nothing of yours stays on screen, and whoever asked stops there.
 async function api(path, body) {
+  const out = await request(path, body);
+  if (out.status !== 401 || path === "state" || path === "login") return out;
+  app.replaceChildren();
+  view = "home"; checked = false; opened = ""; note = "";
+  history.replaceState(null, "", location.pathname);
+  load();
+  return new Promise(() => {});
+}
+async function request(path, body) {
   const token = localStorage.getItem("token:" + server);
   if (isScript()) {
     const r = await fetch(server, { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key: token, path, body }), credentials: "omit" });
