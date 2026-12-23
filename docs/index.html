@@ -1080,7 +1080,7 @@ function writeView() {
     const first = await callAt(using[0], "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails: parts[0], track: letter.track, per: perDay(), home: using[0].server }).catch(() => ({ error: "Could not reach " + (using[0].email || "your script") + "." }));
     if (first.error) { hold.disabled = false; return say(first.error); }
     letter.held = { first: using[0], id: first.id, rest: using.slice(1).map((a, i) => ({ a, emails: parts[i + 1] })).filter((x) => x.emails.length) };
-    say(""); writeView();
+    outboxAt = 0; say(""); writeView();
   }, "primary");
   let release = "";
   if (letter.held) {
@@ -1102,7 +1102,7 @@ function writeView() {
         if (r.error) { problems.push((a.email || "An account") + ": " + r.error); continue; }
         sent += r.sent; left = r.left; await more(a, made.id); waiting += left;
       }
-      letter.held = null; letter.rooms.clear();
+      letter.held = null; letter.rooms.clear(); outboxAt = 0;
       letter.said = "Sent to " + sent + "." + (waiting ? " " + waiting + " to go: they are sent a batch a day, even with your browser closed. Watch it in the Outbox." : "") + (problems.length ? " " + problems.join(" ") : "");
       writeView();
     }, "primary");
@@ -1119,7 +1119,7 @@ function writeView() {
         const set = made.error ? made : await callAt(a, "schedule", { id: made.id, when: at }).catch(() => ({ error: "not answering" }));
         if (set.error) problems.push((a.email || "An account") + ": " + set.error);
       }
-      letter.held = null;
+      letter.held = null; outboxAt = 0;
       letter.said = "Scheduled for " + new Date(at).toLocaleString() + ". It goes even with your browser closed." + (problems.length ? " " + problems.join(" ") : "");
       writeView();
     }, "plain");
@@ -1136,7 +1136,7 @@ function writeView() {
       el("div", { class: "out" }, preview)));
   draw();
 }
-let outboxes = null;
+let outboxes = null, outboxAt = 0;
 // Each day's sends are a batch. The open rate of what has gone is the estimate for the whole list.
 function batches(c) {
   const days = new Map();
@@ -1148,22 +1148,45 @@ function batches(c) {
     ...[...days].map(([day, list], i) => el("p", { class: "mute" }, "Batch " + (i + 1) + " · " + day + " · " + rate(list))),
     el("p", { class: "mute" }, "The first batches go to your warmest contacts, so expect later ones to open less. Some mail apps load pictures by themselves, and some block them."));
 }
-async function sentView() {
-  const show = () => page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
-    ...(outboxes ? [button("arrows-clockwise", "Refresh", () => { outboxes = null; sentView(); }, "plain")] : []), ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
-      const n = (s) => c.people.filter((x) => x.status === s).length, queued = n("queued");
-      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.people.length || 1), value: String(n("sent")), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + n("sent") + " of " + c.people.length + " sent" + (c.track ? " · " + c.people.filter((x) => x.opened).length + " opened" + (n("sent") ? " (" + Math.round((100 * c.people.filter((x) => x.opened).length) / n("sent")) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its PIN" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
-        batches(c), el("div", { class: "preview-text" }, c.text), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.opened ? " (opened)" : x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
-        c.status === "scheduled" ? el("div", { class: "row" },
-          button("x", "Cancel", async () => { const r = await callAt(c.account, "cancel", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }, "plain")) : "",
-        queued && c.status === "approved" ? button("paper-plane-tilt", "Send the " + queued + " waiting", async () => { const r = await callAt(c.account, "send", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }) : "");
-    })));
-  show();
-  if (outboxes) return;
+async function readOutboxes() {
   const all = [];
   for (const a of accounts()) { const r = await callAt(a, "outbox").catch(() => null); const who = letter.rooms.get(a.server)?.email || a.email || ""; for (const c of r?.campaigns || []) all.push({ ...c, account: a, from: who }); }
   outboxes = all.sort((x, y) => y.at.localeCompare(x.at));
-  if (view === "outbox") { show(); outboxes = null; }
+  outboxAt = Date.now();
+}
+const unfinished = () => (outboxes || []).filter((c) => c.status !== "stopped" && c.people.some((x) => x.status === "queued"));
+// On Home: what is still going out, and how far it has got.
+function inProgress() {
+  const box = el("div");
+  const fill = () => box.replaceChildren(...(unfinished().length ? [el("div", { class: "card" }, el("h2", {}, icon("paper-plane-tilt"), "In progress"), ...unfinished().map((c) => {
+    const sent = c.people.filter((x) => x.status === "sent").length, opened = c.people.filter((x) => x.opened).length;
+    return el("button", { type: "button", class: "plain", style: "display:block;width:100%;text-align:left", onclick: () => go("outbox") }, el("b", {}, c.subject),
+      el("progress", { max: String(c.people.length || 1), value: String(sent), style: "display:block;width:100%" }),
+      el("span", { class: "mute" }, sent + " of " + c.people.length + " sent" + (c.track && sent ? " · " + Math.round((100 * opened) / sent) + "% opened" : "") + (c.status === "draft" ? " · waiting for your PIN" : c.status === "scheduled" ? " · next from " + new Date(c.when).toLocaleString() : " · paused")));
+  }))] : []));
+  fill();
+  if (Date.now() - outboxAt > 30000) readOutboxes().then(fill).catch(() => {});
+  return box;
+}
+const openCampaigns = new Set();
+let outboxTimer;
+async function sentView() {
+  clearTimeout(outboxTimer);
+  page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
+    ...(outboxes ? [button("arrows-clockwise", "Refresh", async () => { await readOutboxes(); sentView(); }, "plain")] : []), ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
+      const n = (s) => c.people.filter((x) => x.status === s).length, queued = n("queued");
+      const box = el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.people.length || 1), value: String(n("sent")), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + n("sent") + " of " + c.people.length + " sent" + (c.track ? " · " + c.people.filter((x) => x.opened).length + " opened" + (n("sent") ? " (" + Math.round((100 * c.people.filter((x) => x.opened).length) / n("sent")) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its PIN" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
+        batches(c), el("div", { class: "preview-text" }, ...linked(c.text)), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.opened ? " (opened)" : x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
+        c.status === "scheduled" ? el("div", { class: "row" },
+          button("x", "Cancel", async () => { const r = await callAt(c.account, "cancel", { id: c.id }); if (r.error) alert(r.error); await readOutboxes(); sentView(); }, "plain")) : "",
+        queued && c.status === "approved" ? button("paper-plane-tilt", "Send the " + queued + " waiting", async () => { const r = await callAt(c.account, "send", { id: c.id }); if (r.error) alert(r.error); await readOutboxes(); sentView(); }) : "");
+      box.open = openCampaigns.has(c.id);
+      box.addEventListener("toggle", () => { box.open ? openCampaigns.add(c.id) : openCampaigns.delete(c.id); });
+      return box;
+    })));
+  // What is shown is brought up to date while you watch, as long as something is still going out.
+  if (!outboxes || Date.now() - outboxAt > 25000) { await readOutboxes(); if (view === "outbox") return sentView(); return; }
+  if (unfinished().length) outboxTimer = setTimeout(() => { if (view === "outbox") sentView(); }, 30000);
 }
 
 // ---- the inbox ----
@@ -1388,7 +1411,7 @@ function scriptHome(d) {
     tile("buildings", "Clients", inList("Clients"), { list: "Clients" }),
     el("button", { type: "button", class: "card tile", onclick: () => { mailbox.all = false; mailbox.open = ""; drawInbox(); document.getElementById("inbox")?.scrollIntoView({ behavior: "smooth" }); } }, el("span", {}, icon("clock"), " Waiting on you"), el("b", {}, mailbox.threads ? mailbox.threads.filter(owed).length : d.contacts.filter((c) => c.waiting).length)),
     tile("megaphone", "Marketing to you", inList("Marketing"), { list: "Marketing" }),
-    tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })), el("section", { id: "inbox" }, ...inboxParts()));
+    tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })), inProgress(), el("section", { id: "inbox" }, ...inboxParts()));
 }
 async function load() {
   clearTimeout(timer);
