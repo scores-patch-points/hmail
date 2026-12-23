@@ -1054,7 +1054,7 @@ function writeView() {
   const lists = [...listsOf(seen().contacts)].filter(([l]) => !["All", "Marketing", "Bouncy", "Unconfirmed"].includes(l));
   const chosen = () => accounts().filter((a) => !letter.off.has(a.server) && !letter.rooms.get(a.server)?.broken);
   const preview = el("div", { class: "card preview-text" });
-  const draw = () => preview.replaceChildren(el("b", {}, letter.subject || "Subject"), el("div", {}, ...linked(letter.text || "Your message")), signed(), el("small", { class: "mute" }, "-- A line saying how to unsubscribe is added at the end."));
+  const draw = () => preview.replaceChildren(el("b", {}, letter.subject || "Subject"), el("div", {}, ...linked(letter.text || "Your message")), signed(), el("small", { class: "mute" }, "An Unsubscribe link is added at the end."));
   const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = letter[key]; n.addEventListener("input", () => { letter[key] = n.value; letter.held = null; draw(); }); return n; };
   const which = el("select", { "aria-label": "List" }, ...lists.map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
   which.value = letter.list; which.addEventListener("change", () => { letter.list = which.value; letter.held = null; writeView(); });

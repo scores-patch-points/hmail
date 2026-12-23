@@ -274,3 +274,17 @@ console.log("signature test passed");
   assert.equal(ask("send", { id: made.id, code: seen.body.match(/PIN (\d{6})/)[1] }).sent, 1);
 }
 console.log("preview test passed");
+// The unsubscribe link asks first; the button takes that person off; a stranger cannot reset the keys.
+{
+  const before = outgoing.length;
+  const made = ask("draft", { subject: "Leave", text: "Hi", emails: ["bye@t.org"], approved: true, track: true, home: "https://script.google.com/macros/s/AKtrack/exec" });
+  ask("send", { id: made.id });
+  const mark = outgoing[before].htmlBody.match(/\?u=(m[0-9a-f]{32})"[^>]*>Unsubscribe/)[1];
+  assert.match(outgoing[before].body, /Unsubscribe: https:\/\/script\.google\.com\/macros\/s\/AKtrack\/exec\?u=m/);
+  assert.match(g.doGet({ parameter: { u: mark } }).html, /Yes, unsubscribe me/);
+  assert(!ask("state").blocked.includes("bye@t.org"), "looking does not unsubscribe");
+  assert.match(g.doGet({ parameter: { u: mark, yes: "1" } }).html, /You are unsubscribed/);
+  assert(ask("state").blocked.includes("bye@t.org"));
+  const key = props.KEY; visitor = ""; g.newKeys(); assert.equal(props.KEY, key);
+}
+console.log("unsubscribe test passed");
