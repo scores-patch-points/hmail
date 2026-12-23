@@ -965,7 +965,7 @@ function writeView() {
     el("div", { class: "compose" },
       el("div", {}, el("div", { class: "card" }, el("label", {}, "To", which), el("label", {}, "From name", field("fromName", "input", { placeholder: "Your name or business" })), el("label", {}, "Subject", field("subject", "input", {})), el("label", {}, "Message", field("text", "textarea", { rows: "12" }))),
         el("div", { class: "card" }, el("h2", {}, "Send from"), ...accounts().map(accountRow),
-          el("details", { class: "quiet" }, el("summary", {}, "Add another Gmail account"), el("p", { class: "mute" }, "Set hmail's script up in that account, open its web address while signed in to it, and press Continue. It is added here."))),
+          button("plus", "Add another Gmail account", () => go("profile"), "plain")),
         el("div", { class: "row" }, hold), said, release),
       el("div", { class: "out" }, preview)));
   draw();
@@ -1130,6 +1130,31 @@ function accountName() {
   const word = /^(gmail|googlemail)\./.test(domain) ? local : domain.split(".")[0];
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
+// Each account runs its own copy of the script; this is the list of them, and how to add one.
+function accountsCard() {
+  const names = new Map(accounts().map((a) => [a.server, el("span", {}, letter.rooms.get(a.server)?.email || a.email || "Checking…")]));
+  readRooms().then(() => names.forEach((n, at) => { n.textContent = letter.rooms.get(at)?.email || n.textContent; })).catch(() => {});
+  const row = (a, i) => el("div", { class: "switch" }, icon("envelope-simple"), names.get(a.server),
+    i ? button("x", "Remove", () => { localStorage.setItem("accounts", JSON.stringify(extras().filter((x) => x.server !== a.server))); letter.rooms.delete(a.server); profileView(); backup(); }, "plain") : el("small", { class: "mute" }, "this inbox"));
+  const copied = el("small", { class: "mute", role: "status" });
+  const copy = button("copy", "Copy the script", async () => {
+    const base = "https://raw.githubusercontent.com/scores-patch-points/hmail/main/script/";
+    try {
+      const parts = await Promise.all(["Code.gs", "health.gs"].map((f) => fetch(base + f).then((r) => { if (!r.ok) throw 0; return r.text(); })));
+      await navigator.clipboard.writeText(parts.join("\n"));
+      copied.textContent = "Copied.";
+    } catch { copied.textContent = "Could not copy it."; }
+  });
+  return el("div", { class: "card" }, el("h2", {}, "Email accounts"), ...accounts().map(row),
+    el("details", {}, el("summary", {}, "Add another Gmail or Workspace account"),
+      el("ol", {},
+        el("li", {}, "Sign in to Google as the account you are adding, then ", link("https://script.new", "arrow-square-out", "open a new script", "")),
+        el("li", {}, copy, " then paste it over what is there and save. ", copied),
+        el("li", {}, "Choose setup in the toolbar, press Run, and allow it."),
+        el("li", {}, "Deploy, New deployment, Web app. Execute as: me. Access: anyone."),
+        el("li", {}, "Open the web app address it gives you and press Continue. The account appears here.")),
+      el("p", { class: "mute" }, "An added account can send, including a share of one campaign. Its mail is not shown in the inbox on Home.")));
+}
 function profileView() {
   const held = { account: accountName(), fromName: profile().fromName || "", signature: profile().signature || "" };
   const field = (key, tag, attrs) => { const n = el(tag, attrs); n.value = held[key]; n.addEventListener("input", () => { held[key] = n.value; }); return n; };
@@ -1146,7 +1171,8 @@ function profileView() {
       el("label", {}, "From name on what you send", field("fromName", "input", { maxlength: "80", placeholder: "Your name or business" })),
       el("label", {}, "Signature", field("signature", "textarea", { rows: "5", maxlength: "1000", placeholder: "Added to the end of each campaign" })),
       el("div", { class: "row" }, save), said,
-      el("p", { class: "mute" }, "Signed in as " + store.s.sender + ". Saving also sends you an email marked DO NOT DELETE that holds these settings.")));
+      el("p", { class: "mute" }, "Signed in as " + store.s.sender + ". Saving also sends you an email marked DO NOT DELETE that holds these settings.")),
+    accountsCard());
 }
 function scriptHome(d) {
   const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
