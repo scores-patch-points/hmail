@@ -248,3 +248,6 @@ console.log("script tests passed");
   assert.equal(ask("cancel", { id: made.id }).ok, true);
 }
 console.log("tracking tests passed");
+// The page's own script has to compile: one missing bracket leaves a blank screen.
+for (const [, code] of fs.readFileSync(here("docs/index.html"), "utf8").matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new Function("return async () => {" + code.replace(/^\s*(import|export)\b.*$/gm, "") + "}");
+console.log("page compiles");
