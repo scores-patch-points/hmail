@@ -61,7 +61,7 @@ function route_(name, query, body) {
   if (name === 'contacts') return changes_(contacts_(), body.have);
   if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
   if (name === 'inbox') return inbox_(Number(query.from) || 0);
-  if (name === 'thread') return thread_(String(query.id || ''));
+  if (name === 'thread') return thread_(String(query.id || ''), query.seen === '1');
   if (name === 'reply') return reply_(String(body.id || ''), String(body.text || ''), !!body.all);
   if (name === 'archive') return archive_(String(body.id || ''));
   if (name === 'mail') return message_(String(query.uid || ''));
@@ -283,12 +283,14 @@ function inbox_(from) {
       auto: !messages.some(function (m) { return addresses_(m.getFrom()).indexOf(me) >= 0; }) && !!(last.getHeader('List-Unsubscribe') || last.getHeader('List-Id') || /bulk|list|junk/i.test(last.getHeader('Precedence')) || /auto-/i.test(last.getHeader('Auto-Submitted'))) };
   }).filter(Boolean) };
 }
-function thread_(id) {
+// Opening a conversation marks it read, as Gmail does; reading ahead does not.
+function thread_(id, seen) {
   var t = GmailApp.getThreadById(id), me = me_();
   if (!t) return { error: 'That conversation is gone.' };
+  if (seen && t.isUnread()) t.markRead();
   return { id: id, messages: t.getMessages().filter(function (m) { return !m.isDraft(); }).slice(-30).map(function (m) {
     return { from: m.getFrom(), to: m.getTo(), cc: m.getCc(), at: m.getDate().toISOString(), out: addresses_(m.getFrom()).indexOf(me) >= 0, subject: m.getSubject() || '(no subject)',
-      text: m.getPlainBody().slice(0, 20000), files: m.getAttachments({ includeInlineImages: false }).map(function (a) { return a.getName(); }) };
+      html: m.getBody().slice(0, 150000), files: m.getAttachments({ includeInlineImages: false }).map(function (a) { return a.getName(); }) };
   }) };
 }
 // The answer goes to whoever wrote last, never back to yourself.

@@ -13,7 +13,7 @@ const sheet = () => { let rows = []; return {
     clearContent() { rows.splice(r - 1, h); } }) }; };
 const book = () => { const sheets = { Sheet1: sheet() }; return { getId: () => "b1", getUrl: () => "https://sheet.test", insertSheet: (n) => (sheets[n] = sheet()), getSheetByName: (n) => sheets[n], deleteSheet: () => delete sheets.Sheet1 }; };
 const msg = (id, from, to, date, extra = {}) => ({ getId: () => id, getFrom: () => from, getTo: () => to, getCc: () => "", getDate: () => new Date(date), isDraft: () => false,
-  getHeader: (h) => extra[h] || "", getRawContent: () => extra.raw || "", getSubject: () => "Ride " + id, getPlainBody: () => "words of " + id, getAttachments: () => [] });
+  getHeader: (h) => extra[h] || "", getRawContent: () => extra.raw || "", getSubject: () => "Ride " + id, getPlainBody: () => "words of " + id, getBody: () => "<p>words of " + id + "</p>", getAttachments: () => [] });
 const ME = "me@example.org";
 const threads = [
   { id: "t1", messages: [msg("m1", ME, "ann@agency.gov", "2026-11-01"), msg("m2", "Ann <ann@agency.gov>", ME, "2026-12-20")] },
@@ -134,6 +134,7 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.equal(inbox[0].email, "ann@agency.gov");
   assert.deepEqual(inbox.map((t) => t.auto), [false, false, true]);
   assert.equal(ask("thread?id=t1").messages[0].out, true);
+  assert.equal(ask("thread?id=t1").messages[0].html, "<p>words of m1</p>");
   assert.equal(ask("reply", { id: "t1", text: " " }).error, "Write something first.");
   assert.equal(ask("reply", { id: "t1", text: "On our way." }).ok, true);
   assert.deepEqual(replies, ["On our way."]);
