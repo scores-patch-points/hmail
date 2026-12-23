@@ -5,7 +5,7 @@ var SHEETS = {
   Contacts: ['email', 'name', 'type', 'lists', 'blocked', 'health', 'last heard', 'conversations', 'sources'],
   Traces: ['email', 'kind', 'at'],
   Threads: ['thread', 'email', 'mine', 'theirs'],
-  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per', 'sig'],
+  Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per', 'sig', 'review'],
   Sends: ['campaign', 'email', 'status', 'at', 'mark'],
   Opens: ['mark', 'at'],
   Kept: ['part']
@@ -498,8 +498,16 @@ function draft_(body) {
   (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !seen[e]) { seen[e] = true; to.push(e); } });
   if (!to.length) return { error: 'Nobody on that list can be written to.' };
   var id = Utilities.getUuid(), code = body.approved ? '' : String(100000 + Math.floor(Math.random() * 900000)), at = new Date().toISOString();
-  if (code) GmailApp.createDraft(me_(), '[Review] ' + subject, 'NOT SENT YET. This goes to ' + to.length + ' people after you type the code ' + code + ' into hmail.\n\n----------\n\n' + text + (signature ? '\n\n' + sigText_(signature) : '') + footer_());
-  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved', track: track, per: per || '', sig: signature });
+  // The preview arrives in your own inbox, looking as the message will, with a PIN. Nothing goes until the PIN is given back.
+  var review = '';
+  if (code) {
+    var note = 'NOT SENT YET. This goes to ' + to.length + (to.length === 1 ? ' person' : ' people') + ' after you type the PIN ' + code + ' into hmail.';
+    var message = GmailApp.createDraft(me_(), '[Review] ' + subject, note + '\n\n----------\n\n' + words_({ text: text, sig: signature }),
+      { htmlBody: '<p style="font-family:Arial;background:#f3ecff;padding:10px"><b>' + note + '</b></p>' + message_html_(text, signature, '') }).send();
+    review = message.getId();
+    try { message.getThread().moveToInbox(); message.markUnread(); } catch (e) { console.log('The preview may be outside the inbox: ' + e); }
+  }
+  var campaigns = read_('Campaigns'); campaigns.push({ id: id, at: at, subject: subject, text: text, fromName: fromName, code: code, status: code ? 'draft' : 'approved', track: track, per: per || '', sig: signature, review: review });
   write_('Campaigns', campaigns);
   write_('Sends', read_('Sends').concat(to.map(function (e) { return { campaign: id, email: e, status: 'queued', at: '' }; })));
   return { ok: true, id: id, count: to.length, skipped: (body.emails || []).length - to.length };
@@ -541,8 +549,9 @@ function send_(id, code) {
   if (!c) return { error: 'That campaign is gone.' };
   if (c.status === 'stopped') return { error: 'That campaign was cancelled.' };
   if (c.status === 'draft') {
-    if (code.trim() !== c.code) return { error: 'That is not the code in the draft.' };
+    if (code.trim() !== c.code) return { error: 'That is not the PIN in the preview.' };
     c.status = 'approved'; write_('Campaigns', campaigns);
+    tidy_(c.review);
   }
   unsubscribed_();
   var no = stopped_(), rows = read_('Sends'), started = Date.now(), sent = 0, room = cap_() - today_();
@@ -593,13 +602,18 @@ function schedule_(body) {
   var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === String(body.id || ''); })[0];
   if (!c) return { error: 'That campaign is gone.' };
   if (c.status === 'stopped') return { error: 'That campaign was cancelled.' };
-  if (c.status === 'draft' && String(body.code || '').trim() !== c.code) return { error: 'That is not the code in the draft.' };
+  if (c.status === 'draft' && String(body.code || '').trim() !== c.code) return { error: 'That is not the PIN in the preview.' };
   var at = new Date(String(body.when || '')).getTime();
   if (!(at > Date.now() - 60000 && at < Date.now() + 90 * 86400000)) return { error: 'Pick a time from now to ninety days ahead.' };
   // The timer comes first: without your permission for it, nothing is marked as scheduled.
   try { timer_(true); } catch (e) { return { error: 'This script is not yet allowed to send on a timer. Open it, run allowSchedules once and press Allow.' }; }
   c.status = 'scheduled'; c.when = new Date(at).toISOString(); write_('Campaigns', campaigns);
+  tidy_(c.review);
   return { ok: true, when: c.when };
+}
+// Once a preview has been acted on it leaves the inbox.
+function tidy_(review) {
+  if (review) try { GmailApp.getMessageById(review).moveToTrash(); } catch (e) { console.log('Preview left in place: ' + e); }
 }
 function cancel_(id) {
   var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];

@@ -1074,9 +1074,9 @@ function writeView() {
     el("p", {}, to.length + " people · about " + days + (days === 1 ? " day" : " days")),
     el("label", { class: "switch" }, tracked, el("span", {}, "Track opens"), el("small", { class: "mute" }, "sends each person their own copy")));
   const said = el("p", { class: "mute", role: "status" }, letter.said), say = (t) => { letter.said = t; said.textContent = t; };
-  const hold = button("envelope-simple", "Put a draft in my Gmail", async () => {
+  const hold = button("envelope-simple", "Email me a preview and PIN", async () => {
     if (!using.length) return say("Choose an account.");
-    hold.disabled = true; say("Making the draft…");
+    hold.disabled = true; say("Sending you the preview…");
     const first = await callAt(using[0], "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails: parts[0], track: letter.track, per: perDay(), home: using[0].server }).catch(() => ({ error: "Could not reach " + (using[0].email || "your script") + "." }));
     if (first.error) { hold.disabled = false; return say(first.error); }
     letter.held = { first: using[0], id: first.id, rest: using.slice(1).map((a, i) => ({ a, emails: parts[i + 1] })).filter((x) => x.emails.length) };
@@ -1084,7 +1084,7 @@ function writeView() {
   }, "primary");
   let release = "";
   if (letter.held) {
-    const code = el("input", { inputmode: "numeric", autocomplete: "off", placeholder: "Code from the draft", style: "max-width:200px;margin:0" });
+    const code = el("input", { inputmode: "numeric", autocomplete: "off", placeholder: "PIN from the preview", style: "max-width:200px;margin:0" });
     const go_ = button("paper-plane-tilt", "Send to " + to.length, async () => {
       go_.disabled = true; say("Sending…");
       const held = letter.held;
@@ -1123,7 +1123,7 @@ function writeView() {
       letter.said = "Scheduled for " + new Date(at).toLocaleString() + ". It goes even with your browser closed." + (problems.length ? " " + problems.join(" ") : "");
       writeView();
     }, "plain");
-    release = el("div", { class: "card" }, el("p", {}, "A draft is in " + (letter.rooms.get(letter.held.first.server)?.email || "your Gmail") + ". Read it, then type its code here."), el("div", { class: "row" }, code, go_),
+    release = el("div", { class: "card" }, el("p", {}, "A preview is in the inbox of " + (letter.rooms.get(letter.held.first.server)?.email || "your Gmail") + ". Read it, then type its PIN here. Nothing is sent to anyone else until you do."), el("div", { class: "row" }, code, go_),
       el("p", { class: "mute" }, "Or send it later:"), el("div", { class: "row" }, when, later));
   }
   page([["New"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New email")),
@@ -1137,12 +1137,23 @@ function writeView() {
   draw();
 }
 let outboxes = null;
+// Each day's sends are a batch. The open rate of what has gone is the estimate for the whole list.
+function batches(c) {
+  const days = new Map();
+  for (const x of c.people.filter((p) => p.status === "sent").sort((a, b) => a.at.localeCompare(b.at))) { const day = new Date(x.at).toLocaleDateString(); days.set(day, [...(days.get(day) || []), x]); }
+  if (!c.track || !days.size) return "";
+  const rate = (list) => { const n = list.filter((x) => x.opened).length; return list.length + " sent · " + n + " opened (" + Math.round((100 * n) / list.length) + "%)"; };
+  const gone = [...days.values()].flat();
+  return el("div", {}, el("p", {}, el("b", {}, "Open rate, estimated for the whole list: " + Math.round((100 * gone.filter((x) => x.opened).length) / gone.length) + "%")),
+    ...[...days].map(([day, list], i) => el("p", { class: "mute" }, "Batch " + (i + 1) + " · " + day + " · " + rate(list))),
+    el("p", { class: "mute" }, "The first batches go to your warmest contacts, so expect later ones to open less. Some mail apps load pictures by themselves, and some block them."));
+}
 async function sentView() {
   const show = () => page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
     ...(outboxes ? [button("arrows-clockwise", "Refresh", () => { outboxes = null; sentView(); }, "plain")] : []), ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
       const n = (s) => c.people.filter((x) => x.status === s).length, queued = n("queued");
-      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.people.length || 1), value: String(n("sent")), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + n("sent") + " of " + c.people.length + " sent" + (c.track ? " · " + c.people.filter((x) => x.opened).length + " opened" + (n("sent") ? " (" + Math.round((100 * c.people.filter((x) => x.opened).length) / n("sent")) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its code" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
-        el("div", { class: "preview-text" }, c.text), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.opened ? " (opened)" : x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
+      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.people.length || 1), value: String(n("sent")), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + n("sent") + " of " + c.people.length + " sent" + (c.track ? " · " + c.people.filter((x) => x.opened).length + " opened" + (n("sent") ? " (" + Math.round((100 * c.people.filter((x) => x.opened).length) / n("sent")) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its PIN" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
+        batches(c), el("div", { class: "preview-text" }, c.text), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.opened ? " (opened)" : x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
         c.status === "scheduled" ? el("div", { class: "row" },
           button("x", "Cancel", async () => { const r = await callAt(c.account, "cancel", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }, "plain")) : "",
         queued && c.status === "approved" ? button("paper-plane-tilt", "Send the " + queued + " waiting", async () => { const r = await callAt(c.account, "send", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }) : "");

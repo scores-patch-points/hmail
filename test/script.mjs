@@ -42,7 +42,8 @@ const g = {
     getMessagesForThreads: (list) => list.map((t) => t.messages),
     getDrafts: () => [...kept], getDraft: (id) => kept.find((d) => d.getId() === id),
     createDraft: (to, subject, body, opts) => subject.endsWith("hmail settings") ? settingsDraft(subject, opts.attachments[0])
-            : /history$/.test(subject) ? settingsDraft(subject, opts.attachments[0])
+            : /^\[Review\]/.test(subject) ? (drafts.push({ to, subject, body, ...opts }), { send: () => ({ getId: () => "r" + drafts.length, getThread: () => ({ moveToInbox() {} }), markUnread() {} }) })
+      : /history$/.test(subject) ? settingsDraft(subject, opts.attachments[0])
       : opts ? { send: () => { outgoing.push({ to, subject, body, ...opts }); return { moveToTrash: () => trashed.push(to) }; }, deleteDraft() {} }
       : drafts.push({ to, subject, body }),
     sendEmail: (to, subject, body, opts) => outgoing.push({ to, subject, body, ...opts }),
@@ -158,9 +159,9 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   const made = ask("draft", { subject: "Rides", text: "Hello", fromName: "Us", emails: [...emails, "gone@agency.gov", "not an address"] });
   assert.equal(made.count, 70);
   assert.equal(outgoing.length, 0);
-  assert.match(ask("send", { id: made.id, code: "1" }).error, /not the code/);
+  assert.match(ask("send", { id: made.id, code: "1" }).error, /not the PIN/);
   assert.equal(outgoing.length, 0);
-  const code = drafts.at(-1).body.match(/code (\d{6})/)[1];
+  const code = drafts.at(-1).body.match(/PIN (\d{6})/)[1];
   assert.deepEqual([ask("send", { id: made.id, code }).sent, outgoing.length, outgoing[0].bcc.split(",").length, outgoing[0].to], [70, 2, 50, ME]);
   assert.match(outgoing[0].body, /subject=unsubscribe/);
   assert.equal(ask("send", { id: made.id }).sent, 0);
@@ -207,7 +208,7 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   const make = () => ask("draft", { subject: "Later", text: "Hello", emails: ["z1@agency.gov", "z2@agency.gov"], approved: true }).id;
   const soon = new Date(Date.now() + 3600000).toISOString(), before = outgoing.length;
   const coded = ask("draft", { subject: "Coded", text: "Hello", emails: ["z3@agency.gov"] }).id;
-  assert.match(ask("schedule", { id: coded, code: "0", when: soon }).error, /code/);
+  assert.match(ask("schedule", { id: coded, code: "0", when: soon }).error, /PIN/);
   const one = make(), two = make();
   assert.equal(ask("schedule", { id: one, when: soon }).ok, true);
   assert.equal(ask("schedule", { id: two, when: soon }).ok, true);
@@ -265,3 +266,11 @@ console.log("page compiles");
   assert.match(m.body, /^Hello and joy\n\nSam Driver/); assert.match(m.body, /Book \(https:\/\/x\.test\/form\)/);
 }
 console.log("signature test passed");
+// The preview is mailed to you, not to the list, and carries the PIN.
+{
+  const before = outgoing.length, made = ask("draft", { subject: "Held", text: "Hi", emails: ["h@t.org"] }), seen = drafts.at(-1);
+  assert.deepEqual([seen.to, seen.subject, outgoing.length], [ME, "[Review] Held", before]);
+  assert.match(seen.htmlBody, /NOT SENT YET\. This goes to 1 person after you type the PIN \d{6}/);
+  assert.equal(ask("send", { id: made.id, code: seen.body.match(/PIN (\d{6})/)[1] }).sent, 1);
+}
+console.log("preview test passed");
