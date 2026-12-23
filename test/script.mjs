@@ -21,7 +21,7 @@ const threads = [
   { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
 ].map((t) => ({ ...t, getId: () => t.id, getMessages: () => t.messages, isUnread: () => false, moveToArchive: () => archived.push(t.id) }));
 let searches = [], visitor = "", archived = [];
-const records = [], kept = [];
+const records = [], kept = [], triggers = [];
 function settingsDraft(subject, file) {
   const d = { file, writes: 1, getId: () => "d1", getMessage: () => ({ getSubject: () => subject, getAttachments: () => [{ getDataAsString: () => d.file.data }] }), update: (to, s, body, opts) => { d.file = opts.attachments[0]; d.writes++; return d; } };
   kept.push(d); return d;
@@ -32,7 +32,7 @@ const g = {
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = String(v)), deleteProperty: (k) => delete props[k] }) },
   SpreadsheetApp: { create: () => (books.b1 = book()), openById: () => books.b1 },
   Utilities: { newBlob: (data, type, name) => ({ data, type, name }), getUuid: () => crypto.randomUUID(), parseCsv: (t) => t.trim().split(/\r?\n/).map((l) => l.split(",")) },
-  ScriptApp: { getService: () => ({ getUrl: () => "https://script.google.com/macros/s/x/exec" }) },
+  ScriptApp: { getProjectTriggers: () => [...triggers], deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1), newTrigger: (fn) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => fn }) }) }) }), getService: () => ({ getUrl: () => "https://script.google.com/macros/s/x/exec" }) },
   Session: { getEffectiveUser: () => ({ getEmail: () => ME }), getActiveUser: () => ({ getEmail: () => visitor }) },
   HtmlService: { createHtmlOutput: (html) => ({ html, setTitle() { return this; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -200,5 +200,25 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   delete props.PROFILE; delete props.SETTINGS; delete props.SETTINGS_DRAFT;
   assert.equal(ask("state").profile.fromName, "Rides");
   assert.deepEqual(ask("contacts").settings.off, ["Older export"]);
+}
+// A scheduled campaign needs its code, waits for its time, goes once, and can be cancelled.
+{
+  const make = () => ask("draft", { subject: "Later", text: "Hello", emails: ["z1@agency.gov", "z2@agency.gov"], approved: true }).id;
+  const soon = new Date(Date.now() + 3600000).toISOString(), before = outgoing.length;
+  const coded = ask("draft", { subject: "Coded", text: "Hello", emails: ["z3@agency.gov"] }).id;
+  assert.match(ask("schedule", { id: coded, code: "0", when: soon }).error, /code/);
+  const one = make(), two = make();
+  assert.equal(ask("schedule", { id: one, when: soon }).ok, true);
+  assert.equal(ask("schedule", { id: two, when: soon }).ok, true);
+  assert.equal(triggers.length, 1);
+  g.runDue(); assert.equal(outgoing.length, before);
+  assert.equal(ask("cancel", { id: two }).ok, true);
+  assert.match(ask("send", { id: two }).error, /cancelled/);
+  const real = Date.now; g.Date = class extends Date { static now() { return real() + 7200000; } };
+  g.runDue(); g.runDue();
+  g.Date = Date;
+  assert.equal(outgoing.length, before + 1);
+  assert.equal(ask("outbox").campaigns.find((c) => c.id === one).status, "done");
+  assert.equal(triggers.length, 0);
 }
 console.log("script tests passed");

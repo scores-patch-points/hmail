@@ -1077,7 +1077,25 @@ function writeView() {
       letter.said = "Sent to " + sent + "." + (waiting ? " " + waiting + " wait for tomorrow's limit; send them from the Outbox." : "") + (problems.length ? " " + problems.join(" ") : "");
       writeView();
     }, "primary");
-    release = el("div", { class: "card" }, el("p", {}, "A draft is in " + (letter.rooms.get(letter.held.first.server)?.email || "your Gmail") + ". Read it, then type its code here."), el("div", { class: "row" }, code, go_));
+    const when = el("input", { type: "datetime-local", "aria-label": "When to send", style: "max-width:240px;margin:0" });
+    const later = button("clock", "Schedule", async () => {
+      if (!when.value) return say("Pick a date and time first.");
+      const at = new Date(when.value).toISOString(), held = letter.held;
+      later.disabled = true; say("Scheduling…");
+      const first = await callAt(held.first, "schedule", { id: held.id, code: code.value, when: at }).catch(() => ({ error: "No answer. Look in the Outbox before trying again." }));
+      if (first.error) { later.disabled = false; return say(first.error); }
+      const problems = [];
+      for (const { a, emails } of held.rest) {
+        const made = await callAt(a, "draft", { subject: letter.subject, text: letter.text, fromName: letter.fromName, emails, approved: true }).catch(() => ({ error: "not answering" }));
+        const set = made.error ? made : await callAt(a, "schedule", { id: made.id, when: at }).catch(() => ({ error: "not answering" }));
+        if (set.error) problems.push((a.email || "An account") + ": " + set.error);
+      }
+      letter.held = null;
+      letter.said = "Scheduled for " + new Date(at).toLocaleString() + ". It goes even with your browser closed." + (problems.length ? " " + problems.join(" ") : "");
+      writeView();
+    }, "plain");
+    release = el("div", { class: "card" }, el("p", {}, "A draft is in " + (letter.rooms.get(letter.held.first.server)?.email || "your Gmail") + ". Read it, then type its code here."), el("div", { class: "row" }, code, go_),
+      el("p", { class: "mute" }, "Or send it later:"), el("div", { class: "row" }, when, later));
   }
   page([["New"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New email")),
     el("div", { class: "compose" },
@@ -1093,8 +1111,10 @@ async function sentView() {
   const show = () => page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
     ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
       const n = (s) => c.people.filter((x) => x.status === s).length, queued = n("queued");
-      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("span", { class: "mute" }, "  " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its code" : n("sent") + " sent" + (queued ? ", " + queued + " waiting" : "") + (n("unsure") ? ", " + n("unsure") + " unsure" : "")))),
+      return el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("span", { class: "mute" }, "  " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its code" : c.status === "scheduled" ? "scheduled for " + new Date(c.when).toLocaleString() : c.status === "stopped" ? "cancelled" : n("sent") + " sent" + (queued ? ", " + queued + " waiting" : "") + (n("unsure") ? ", " + n("unsure") + " unsure" : "")))),
         el("div", { class: "preview-text" }, c.text), el("p", { class: "mute" }, c.people.map((x) => x.email + (x.status === "sent" ? "" : " (" + x.status + ")")).join(", ")),
+        c.status === "scheduled" ? el("div", { class: "row" },
+          button("x", "Cancel", async () => { const r = await callAt(c.account, "cancel", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }, "plain")) : "",
         queued && c.status === "approved" ? button("paper-plane-tilt", "Send the " + queued + " waiting", async () => { const r = await callAt(c.account, "send", { id: c.id }); if (r.error) alert(r.error); outboxes = null; sentView(); }) : "");
     })));
   show();
