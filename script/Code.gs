@@ -51,7 +51,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send', 'keep'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -66,6 +66,7 @@ function route_(name, query, body) {
   if (name === 'draft') return draft_(body);
   if (name === 'keep') return keep_(body);
   if (name === 'kept') return kept_();
+  if (name === 'profile') return setProfile_(body);
   if (name === 'send') return send_(String(body.id || ''), String(body.code || ''));
   if (name === 'outbox') return outbox_();
   if (name === 'inbox') return inbox_(Number(query.from) || 0);
@@ -220,7 +221,7 @@ function sort_(traces, threads) {
 // ---- what the website asks for ----
 function state_() {
   var p = PropertiesService.getScriptProperties();
-  return { status: 200, script: true, sender: me_(), fromName: me_(), cap: cap_(), today: today_(), checked: true, campaigns: [], review: null, brand: null, template: null, highlevel: null,
+  return { status: 200, script: true, sender: me_(), fromName: me_(), profile: profile_(), cap: cap_(), today: today_(), checked: true, campaigns: [], review: null, brand: null, template: null, highlevel: null,
     sheet: book_().getUrl(), blocked: read_('Contacts').filter(function (c) { return c.blocked; }).map(function (c) { return c.email; }).sort() };
 }
 function contacts_() {
@@ -464,6 +465,8 @@ function stopped_() {
 function draft_(body) {
   var subject = String(body.subject || '').trim().slice(0, 200), text = String(body.text || '').slice(0, 30000), fromName = String(body.fromName || '').replace(/[\r\n<>]/g, '').slice(0, 80);
   if (!subject || !text.trim()) return { error: 'Give a subject and a message.' };
+  var signature = profile_().signature;
+  if (signature) text = text + '\n\n' + signature;
   unsubscribed_();
   var no = stopped_(), seen = {}, to = [];
   (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !seen[e]) { seen[e] = true; to.push(e); } });
@@ -505,17 +508,42 @@ function send_(id, code) {
   if (!waiting.length || room <= 0) record_(c, rows);
   return { ok: true, sent: sent, left: waiting.length, capped: room <= 0 && waiting.length > 0 };
 }
-// Each campaign is also kept as a file on a message in your own mail: what was written, who it went to, and when.
-// It is marked read and archived with no label, so it stays out of the way and is not tidied up by mistake. A failure here never makes a send look failed.
+// Campaigns and your profile are also kept as files on messages in your own mail, marked DO NOT DELETE.
+// Each is read and archived with no label, so it stays out of the way and is not tidied up by mistake.
+function file_(subject, name, data) {
+  var file = Utilities.newBlob(JSON.stringify(data), 'application/json', name);
+  var thread = GmailApp.createDraft(me_(), 'DO NOT DELETE - ' + subject, 'DO NOT DELETE. hmail keeps its data in the file on this message.', { attachments: [file] }).send().getThread();
+  thread.markRead();
+  thread.moveToArchive();
+}
+// A failure here never makes a send look failed.
 function record_(c, rows) {
   try {
-    var data = { id: c.id, at: c.at, subject: c.subject, text: c.text, fromName: c.fromName,
-      people: rows.filter(function (r) { return r.campaign === c.id; }).map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) };
-    var file = Utilities.newBlob(JSON.stringify(data), 'application/json', 'hmail-campaign-' + c.id + '.json');
-    var thread = GmailApp.createDraft(me_(), 'hmail record ' + c.id.slice(0, 8), 'hmail keeps the data for one campaign in the file on this message. Please do not delete it.', { attachments: [file] }).send().getThread();
-    thread.markRead();
-    thread.moveToArchive();
+    file_('hmail campaign record ' + c.id.slice(0, 8), 'hmail-campaign-' + c.id + '.json', { id: c.id, at: c.at, subject: c.subject, text: c.text, fromName: c.fromName,
+      people: rows.filter(function (r) { return r.campaign === c.id; }).map(function (r) { return { email: r.email, status: r.status, at: r.at }; }) });
   } catch (e) { console.log('Campaign record not saved: ' + e); }
+}
+// Your profile. A new copy of the script with none of its own reads the last one back from your mail.
+function profile_() {
+  var p = PropertiesService.getScriptProperties(), held = p.getProperty('PROFILE');
+  if (held) return JSON.parse(held);
+  var found = {};
+  try {
+    var threads = GmailApp.search('subject:"hmail profile" from:me', 0, 1);
+    var messages = threads.length ? threads[0].getMessages() : [];
+    if (messages.length) found = JSON.parse(messages[messages.length - 1].getAttachments()[0].getDataAsString());
+  } catch (e) { console.log('Profile not read back: ' + e); }
+  p.setProperty('PROFILE', JSON.stringify(found));
+  return found;
+}
+function setProfile_(body) {
+  var line = function (x) { return String(x || '').replace(/[\r\n<>]/g, '').trim().slice(0, 80); };
+  var next = { account: line(body.account), fromName: line(body.fromName), signature: String(body.signature || '').trim().slice(0, 1000) };
+  if (JSON.stringify(next) !== JSON.stringify(profile_())) {
+    file_('hmail profile', 'hmail-profile.json', next);
+    PropertiesService.getScriptProperties().setProperty('PROFILE', JSON.stringify(next));
+  }
+  return { ok: true, profile: next };
 }
 function outbox_() {
   var rows = read_('Sends');

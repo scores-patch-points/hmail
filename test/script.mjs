@@ -182,4 +182,14 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.equal(last.to, ME); assert.equal(last.file.name, "hmail-campaign-" + data.id + ".json");
   assert(data.people.some((p) => p.status === "sent"));
 }
+// The profile is saved, mailed to yourself, signs what you send, and can be read back from the mail.
+{
+  const before = records.length;
+  assert.equal(ask("profile", { account: "Rides Co", fromName: "Rides", signature: "The Rides team" }).profile.account, "Rides Co");
+  assert.equal(records.length, before + 1);
+  assert.match(records.at(-1).subject, /^DO NOT DELETE/);
+  ask("profile", { account: "Rides Co", fromName: "Rides", signature: "The Rides team" });
+  assert.equal(records.length, before + 1);
+  assert.equal(ask("state").profile.fromName, "Rides");
+}
 console.log("script tests passed");
