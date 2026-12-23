@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Unsubscribe</title>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;text-align:center;padding:15vh 16px;margin:0;color:#222;background:#f4f3f7}
+button{font:inherit;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border:0;border-radius:8px;cursor:pointer}
+button:disabled{opacity:.6}
+</style>
+</head>
+<body>
+<h2 id="head">Stop these emails?</h2>
+<p id="said" role="status"></p>
+<button id="yes" type="button">Yes, unsubscribe me</button>
+<script>
+// The sender's script is asked without any Google sign-in: a browser signed into several accounts cannot open it directly.
+const q = new URLSearchParams(location.search), s = q.get("s") || "", u = q.get("u") || "";
+const head = document.getElementById("head"), said = document.getElementById("said"), yes = document.getElementById("yes");
+const byReply = 'Reply to the email with the subject "unsubscribe" instead.';
+if (!/^AK[\w-]+$/.test(s) || !/^m[0-9a-f]{32}$/.test(u)) { head.textContent = "That link is not complete"; said.textContent = byReply; yes.hidden = true; }
+// Opening the page changes nothing, because mail scanners follow links by themselves. Only the button does.
+yes.addEventListener("click", async () => {
+  yes.disabled = true; said.textContent = "One moment…";
+  const r = await fetch("https://script.google.com/macros/s/" + s + "/exec?u=" + u + "&yes=1&json=1", { credentials: "omit" }).then((x) => x.json()).catch(() => null);
+  if (r && r.ok) { head.textContent = "You are unsubscribed"; said.textContent = "You will not get these emails again."; yes.hidden = true; return; }
+  yes.disabled = false; said.textContent = "That did not work. Try again, or r" + byReply.slice(1);
+});
+</script>
+</body>
+</html>

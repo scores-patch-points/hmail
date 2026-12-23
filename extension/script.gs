@@ -39,7 +39,7 @@ function opened_(mark) {
 }
 function doGet(e) {
   if (e && e.parameter && e.parameter.o) return opened_(String(e.parameter.o));
-  if (e && e.parameter && e.parameter.u) return leave_(String(e.parameter.u), e.parameter.yes === '1');
+  if (e && e.parameter && e.parameter.u) return leave_(String(e.parameter.u), e.parameter.yes === '1', e.parameter.json === '1');
   var who = Session.getActiveUser().getEmail().toLowerCase(), key = PropertiesService.getScriptProperties().getProperty('KEY');
   var id = (String(ScriptApp.getService().getUrl()).match(/\/s\/([\w-]+)\/exec$/) || [])[1];
   // The owner's first visit does the setting up, so nothing has to be run from the editor.
@@ -479,19 +479,29 @@ function leaveLink_(mark) {
   var home = PropertiesService.getScriptProperties().getProperty('HOME');
   return mark && home ? home + '?u=' + mark : 'mailto:' + me_() + '?subject=unsubscribe';
 }
-function footer_(mark) { return '\n\n--\nUnsubscribe: ' + leaveLink_(mark); }
-function footerHtml_(mark) { return '<div style="margin-top:24px;font-size:12px;color:#8a8a8a">Don\'t want these emails? <a href="' + leaveLink_(mark) + '" style="color:#8a8a8a">Unsubscribe</a></div>'; }
-// The link asks first, because mail scanners follow links by themselves. Only the button on the page takes anyone off.
-function leave_(mark, yes) {
+// The website's page for it, told which script to speak to.
+function unsubscribeLink_(mark) {
+  var id = (leaveLink_(mark).match(/\/s\/([\w-]+)\/exec/) || [])[1];
+  return id ? SITE + 'unsubscribe.html?s=' + id + '&u=' + mark : leaveLink_(mark);
+}
+function footer_(mark) { return '\n\n--\nUnsubscribe: ' + unsubscribeLink_(mark); }
+function footerHtml_(mark) { return '<div style="margin-top:24px;font-size:12px;color:#8a8a8a">Don\'t want these emails? <a href="' + unsubscribeLink_(mark) + '" style="color:#8a8a8a">Unsubscribe</a></div>'; }
+// The link opens a page on the website, which asks first because mail scanners follow links by themselves.
+// Only its button takes anyone off. Older links come straight here and are asked the same way.
+function leave_(mark, yes, json) {
+  if (json) return out_({ ok: /^m[0-9a-f]{32}$/.test(mark) && !!remove_(mark) });
   var page = function (words) { return HtmlService.createHtmlOutput('<body style="font:16px system-ui;text-align:center;padding:4em 1em">' + words + '</body>').setTitle('Unsubscribe'); };
   if (!/^m[0-9a-f]{32}$/.test(mark)) return page('<p>That link is not complete. Reply to the email with the subject "unsubscribe" instead.</p>');
   if (!yes) return page('<h2>Stop these emails?</h2><a href="' + leaveLink_(mark) + '&yes=1" target="_top" style="display:inline-block;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border-radius:8px;text-decoration:none">Yes, unsubscribe me</a>');
-  var done = locked_(function () {
+  var done = remove_(mark);
+  return page(done ? '<h2>You are unsubscribed.</h2><p>You will not be sent these emails again.</p>' : '<p>We could not find that. Reply to the email with the subject "unsubscribe" instead.</p>');
+}
+function remove_(mark) {
+  return locked_(function () {
     var row = read_('Sends').filter(function (r) { return r.mark === mark; })[0];
     if (row) merge_([{ email: row.email, blocked: 'yes' }]);
     return !!row;
   });
-  return page(done ? '<h2>You are unsubscribed.</h2><p>You will not be sent these emails again.</p>' : '<p>We could not find that. Reply to the email with the subject "unsubscribe" instead.</p>');
 }
 // Anyone who has written "unsubscribe" as a subject is not written to again.
 function unsubscribed_() {
@@ -550,7 +560,9 @@ function plain_(text) { return String(text).replace(LINK, '$1 ($2)').replace(BOL
 function markup_(text) {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
     .replace(LINK, '<a href="$2">$1</a>').replace(BOLD, function (all, slant, words) { return slant ? '<b><i>' + words + '</i></b>' : '<b>' + words + '</b>'; })
-    .replace(/^[ \t]*[*-][ \t]+/gm, '\u2022 ').replace(/\r?\n/g, '<br>');
+    .replace(/(?:^[ \t]*[*\u2022-][ \t]+.*(?:\r?\n|$))+/gm, function (run) {
+      return '<ul style="margin:0;padding-left:22px">' + run.trim().split(/\r?\n/).map(function (line) { return '<li style="margin:0 0 8px">' + line.replace(/^[ \t]*[*\u2022-][ \t]+/, '') + '</li>'; }).join('') + '</ul>';
+    }).replace(/\r?\n/g, '<br>');
 }
 // A signature is either plain words or a formatted block pasted from Gmail.
 function formatted_(sig) { return /^\s*</.test(sig); }
@@ -571,9 +583,13 @@ function sigClean_(sig) {
   if (!formatted_(s)) return s.slice(0, 1000);
   return strip_(s).replace(/(&quot;|'|")?comic sans( ms)?\1/gi, 'georgia').slice(0, 8500);
 }
+// A narrow centred column, as a newsletter is laid out. The table is what Outlook understands.
 function message_html_(text, sig, mark, html) {
   var signed = !sig ? '' : '<br><br>' + (formatted_(sig) ? sig : markup_(sig));
-  return '<div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">' + (html || markup_(text)) + signed + footerHtml_(mark) + '</div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
+  return '<div dir="ltr" style="background:#f4f3f7;padding:24px 12px">' +
+    '<table role="presentation" align="center" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e6e4ea;border-radius:10px;border-collapse:separate"><tr>' +
+    '<td style="padding:32px 32px;text-align:left;color:#222222;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6">' + (html || markup_(text)) + signed + '</td></tr></table>' +
+    '<div style="max-width:600px;margin:0 auto;text-align:center;font-family:Arial,Helvetica,sans-serif">' + footerHtml_(mark) + '</div></div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
 }
 function words_(c, mark) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '')) + footer_(mark); }
 // Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.

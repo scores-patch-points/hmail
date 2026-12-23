@@ -53,6 +53,7 @@ pre{white-space:pre-wrap;word-break:break-all}
 .paper{font:14px/1.5 Arial,Helvetica,sans-serif;color:#222;padding:10px;min-height:44px;outline:0}
 .paper[data-empty]:before{content:attr(data-empty);color:#9a9aa0;float:left;width:0;white-space:nowrap}
 .paper:not(:empty):before{content:none}
+.mail-bg{background:#f4f3f7;border-radius:10px;padding:20px 10px;margin-top:10px;text-align:center}.mail-paper{max-width:600px;margin:0 auto 10px;background:#fff;border:1px solid #e6e4ea;border-radius:10px;padding:28px 26px;text-align:left;font-size:15px;line-height:1.6;overflow-wrap:anywhere}.mail-paper img{max-width:100%;height:auto}.mail-paper li{margin-bottom:8px}
 .paper a{color:#15c}.paper ul,.paper ol{margin:6px 0;padding-left:24px}
 .what input{margin:4px 0}.what textarea{font:13px/1.5 ui-monospace,monospace;margin:4px 0}
 iframe.preview{display:block;width:100%;height:420px;border:1px solid var(--line);border-radius:10px;background:#fff;margin:0 auto}
@@ -1101,10 +1102,11 @@ function writeView() {
   letter.fromName = letter.fromName || profile().fromName || "";
   const lists = [...listsOf(seen().contacts)].filter(([l]) => !["All", "Marketing", "Bouncy", "Unconfirmed"].includes(l));
   const chosen = () => accounts().filter((a) => !letter.off.has(a.server) && !letter.rooms.get(a.server)?.broken);
-  const preview = el("div", { class: "card preview-text" }), pinCard = el("div", { class: "card", id: "confirm" });
+  const preview = el("div", { class: "card" }), pinCard = el("div", { class: "card", id: "confirm" });
   const draw = () => {
     const words = el("div"); words.innerHTML = clean(letter.html) || "Your message";
-    preview.replaceChildren(el("b", {}, letter.subject || "Subject"), words, signed(), el("small", { class: "mute" }, "An Unsubscribe link is added at the end."));
+    preview.replaceChildren(el("b", {}, letter.subject || "Subject"),
+      el("div", { class: "mail-bg" }, el("div", { class: "paper mail-paper" }, words, signed()), el("small", { class: "mute" }, "An Unsubscribe link is added at the end.")));
   };
   // Any change to what would be sent means the preview you hold is out of date.
   const changed = () => { const stale = !!letter.held; letter.held = null; keepLetter(); draw(); if (stale) drawPin("You changed the message, so email yourself a new preview."); };
