@@ -716,7 +716,7 @@ function contacts(d, s) {
         button("clock-counter-clockwise", "Read now", async () => { const r = await api("history", { now: true }); say(r.ok ? (r.more ? "Read a portion. More to go." : "Mail history is up to date.") : r.error); }, "plain")),
       isScript() ? sellerDomains() : "",
       el("details", { class: "quiet" }, el("summary", {}, icon("prohibit"), " Do not email (" + s.blocked.length + ")"),
-        el("p", { class: "mute" }, s.blocked.join(", ") || "Nobody yet. People who unsubscribe show up here."), block,
+        s.blocked.length ? el("div", {}, ...s.blocked.slice(0, 200).map((e) => el("div", { class: "row" }, el("span", {}, e), el("span", { class: "spacer" }), button("arrow-counter-clockwise", "Allow again", async () => { await api("allow", { emails: e }); load(); }, "plain")))) : el("p", { class: "mute" }, "Nobody yet. People who unsubscribe show up here."), block,
         el("div", { class: "row" }, button("plus", "Add", async () => { await api("block", { emails: block.value }); load(); }), el("span", { class: "spacer" }),
           s.sheet ? el("a", { class: "btn", href: s.sheet, target: "_blank", rel: "noreferrer" }, icon("table"), "Open sheet") : null)))));
   main.replaceChildren(el("div", { class: "row tools-row" }, search, sort), bar, results);
@@ -1140,7 +1140,14 @@ function writeView() {
     hold.disabled = true; say("Sending you the preview…");
     const first = await callAt(using[0], "draft", body(using[0], parts[0])).catch(() => ({ error: "Could not reach " + (using[0].email || "your script") + "." }));
     hold.disabled = false;
-    if (first.error) return say(first.error);
+    if (first.error) {
+      if (letter.test.trim() && /Nobody on that list/.test(first.error)) {
+        say(letter.test.trim() + " has unsubscribed.");
+        const back = button("arrow-counter-clockwise", "Allow this test address again", async () => { await callAt(using[0], "allow", { emails: letter.test }); back.remove(); say("Allowed again. Press Email me the preview."); }, "plain");
+        return hold.after(back);
+      }
+      return say(first.error);
+    }
     letter.held = { first: using[0], id: first.id, count: to.length, rest: using.slice(1).map((a, i) => ({ a, emails: parts[i + 1] })).filter((x) => x.emails.length) };
     outboxAt = 0; keepLetter(); say("The preview is in your inbox."); drawPin(); pinCard.scrollIntoView({ behavior: "smooth", block: "center" }); pinCard.querySelector("input")?.focus();
   }, "primary");
