@@ -99,7 +99,7 @@ function route_(name, query, body) {
   if (name === 'import') return import_(String(body.text || ''), String(body.source || '').slice(0, 160));
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
   if (name === 'block') return block_(String(body.emails || ''), !!body.remove);
-  if (name === 'watch') { keepWatching_(); watch_(); return { ok: true }; }
+  if (name === 'watch') { keepWatching_(); watch_(); return { ok: true, cleared: clear_() }; }
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
   if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
@@ -892,11 +892,11 @@ function recipients_(query) {
 // ---- what came back ----
 // Bounces take an address off the list. Automatic replies are told apart from people answering, and neither from an open.
 /** A timer of its own, so this goes on with no browser open. */
-function watch() { locked_(watch_); }
+function watch() { locked_(watch_); clear_(); }
 function keepWatching_() {
   try {
     ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'watch') ScriptApp.deleteTrigger(t); });
-    ScriptApp.newTrigger('watch').timeBased().everyMinutes(15).create();
+    ScriptApp.newTrigger('watch').timeBased().everyMinutes(5).create();
   } catch (e) { console.log('No timer for replies: ' + e); }
 }
 function automatic_(m) {
@@ -945,30 +945,39 @@ function watch_() {
     sort_(traces, talk);
   }
   p.setProperty('WATCHED', String(started));
-  clear_(about);
 }
 // Failures and automatic replies are noted above, so they need not sit in the inbox. Each is archived under a label:
 // nothing is deleted, and a conversation a person has written in stays where it is.
 var CLEARED = 'hmail/bounces and auto-replies';
-function clear_(about) {
-  var me = me_(), away = [], seen = {};
+function clear_() {
+  var me = me_(), started = Date.now(), moved = 0, label = null;
   var noise = function (m) {
     var from = addresses_(m.getFrom()).pop() || '';
     return from === me || /^(mailer-daemon|postmaster)@/.test(from) || automatic_(m);
   };
-  ['{from:mailer-daemon from:postmaster}', '-from:me {' + about.join(' ') + '}'].forEach(function (q) {
-    var threads = GmailApp.search('in:inbox newer_than:14d ' + q, 0, 200);
-    (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages, i) {
-      var id = threads[i].getId();
-      if (!seen[id] && messages.every(noise)) { seen[id] = true; away.push(threads[i]); }
-    });
+  var subjects = read_('Campaigns').filter(function (c) { return c.status !== 'draft' && Date.parse(c.at) > started - 14 * 864e5; })
+    .map(function (c) { return 'subject:"' + String(c.subject).replace(/["{}()]/g, ' ').trim() + '"'; }).filter(function (x, i, all) { return all.indexOf(x) === i; });
+  var queries = ['{from:mailer-daemon from:postmaster}',
+    '{subject:"automatic reply" subject:"out of office" subject:"out of the office" subject:"auto reply" subject:autoreply subject:"automated response"}'];
+  if (subjects.length) queries.push('-from:me newer_than:14d {' + subjects.join(' ') + '}');
+  queries.forEach(function (q) {
+    // What stays is stepped over; what goes leaves the search, so the next page starts where the kept ones end.
+    for (var kept = 0; Date.now() - started < 240000;) {
+      var threads = GmailApp.search('in:inbox ' + q, kept, 100);
+      if (!threads.length) return;
+      var messages = GmailApp.getMessagesForThreads(threads);
+      var away = threads.filter(function (t, i) { return messages[i].every(noise); });
+      if (away.length) {
+        label = label || GmailApp.getUserLabelByName(CLEARED) || GmailApp.createLabel(CLEARED);
+        label.addToThreads(away);
+        GmailApp.moveThreadsToArchive(away);
+        moved += away.length;
+      }
+      kept += threads.length - away.length;
+      if (threads.length < 100) return;
+    }
   });
-  if (!away.length) return;
-  var label = GmailApp.getUserLabelByName(CLEARED) || GmailApp.createLabel(CLEARED);
-  for (var at = 0; at < away.length; at += 100) {
-    label.addToThreads(away.slice(at, at + 100));
-    GmailApp.moveThreadsToArchive(away.slice(at, at + 100));
-  }
+  return moved;
 }
 // For each address, when something last came back and of what sort.
 function back_() {

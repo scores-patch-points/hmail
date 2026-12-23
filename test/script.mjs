@@ -347,7 +347,7 @@ console.log("do-not-email test passed");
   const dead = ask("contacts").contacts.find((x) => x.email === "dead@t.org");
   assert(dead.lists.includes("Bouncy") && !dead.lists.split("\n").includes("Clients"), "off the list");
   assert.match(ask("draft", { subject: "Again", text: "Hi", emails: ["dead@t.org"], approved: true }).error, /Nobody/);
-  assert.deepEqual(cleared.filter((id) => id.startsWith("b")).sort(), ["b" + before, "b" + (before + 1)].sort(), "the bounce and the auto-reply, not the person");
+  assert.deepEqual([...new Set(cleared.filter((id) => id.startsWith("b")))].sort(), ["b" + before, "b" + (before + 1)].sort(), "the bounce and the auto-reply, not the person");
   threads.splice(before);
 }
 console.log("came-back test passed");
