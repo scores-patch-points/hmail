@@ -839,7 +839,8 @@ async function fromScript() {
   checked = true;
   const again = () => { fetched = 0; if (view !== "person" && !typing()) load(); };
   api("google", {}).then((r) => r.ok && again()).catch(() => {});
-  (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } again(); await ahead(); })().catch(() => {});
+  (async () => { for (let i = 0; i < 40; i++) { const r = await api("history", {}); if (!r.ok || !r.more) break; await new Promise((done) => setTimeout(done, 3000)); } again(); })().catch(() => {});
+  ahead().catch(() => {});
 }
 // Someone's mail is kept once fetched, until there is something new with them.
 const stamp = (who) => { const c = store?.d.contacts.find((x) => x.email === who); return c ? c.heard + "|" + c.talks : ""; };
