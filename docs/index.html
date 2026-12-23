@@ -1236,6 +1236,17 @@ function batches(c) {
 }
 // Who got it, a hundred to a page, searched and filtered in your own script so a very long list stays quick.
 const listStates = new Map();
+const RESULTS = { opened: "Opened", replied: "Replied", ooo: "Out of office", bounce: "Bounced", blocked: "Refused" };
+const cameBack = (c) => [[c.replied, "replied"], [c.ooo, "out of office"], [c.bounced, "bounced, taken off the list"], [c.refused, "refused by their server"]].filter(([n]) => n).map(([n, t]) => " · " + n + " " + t).join("");
+// Asks your script to look for bounces and replies, and to keep looking on its own.
+let watched = 0;
+async function lookBack() {
+  if (Date.now() - watched < 6e5) return;
+  watched = Date.now();
+  for (const a of accounts()) await callAt(a, "watch", {}).catch(() => null);
+  await readOutboxes();
+  if (view === "sent" && !typing()) sentView();
+}
 function peopleTable(c) {
   const key = c.account.server + c.id, st = listStates.get(key) || { from: 0, show: "all", q: "", data: null };
   listStates.set(key, st);
@@ -1243,8 +1254,8 @@ function peopleTable(c) {
   const draw = () => {
     if (!st.data) return body.replaceChildren(el("p", { class: "mute" }, "Looking…"));
     const d = st.data, last = Math.min(d.from + d.rows.length, d.total);
-    body.replaceChildren(el("table", {}, el("tr", {}, ...["Email", "Status", "Sent", "Opened"].map((t) => el("th", {}, t))),
-      ...d.rows.map((r) => el("tr", {}, el("td", {}, r.email), el("td", {}, r.status === "queued" ? "waiting" : r.status), el("td", {}, r.status === "sent" ? at(r.at) : ""), el("td", {}, at(r.opened))))),
+    body.replaceChildren(el("table", {}, el("tr", {}, ...["Email", "Status", "Sent", "What happened"].map((t) => el("th", {}, t))),
+      ...d.rows.map((r) => el("tr", {}, el("td", {}, r.email), el("td", {}, r.status === "queued" ? "waiting" : r.status), el("td", {}, r.status === "sent" ? at(r.at) : ""), el("td", {}, r.result ? RESULTS[r.result] + " " + at(r.resultAt) : "")))),
       el("div", { class: "row" }, el("span", { class: "mute" }, d.total ? (d.from + 1) + "–" + last + " of " + d.total : "Nobody matches."), el("span", { class: "spacer" }),
         d.from ? button("arrow-left", "Previous", () => { st.from = Math.max(0, d.from - 100); read(); }, "plain") : "", last < d.total ? button("arrow-right", "Next", () => { st.from = d.from + 100; read(); }, "plain") : ""));
   };
@@ -1255,7 +1266,7 @@ function peopleTable(c) {
     if (mine !== asked || !r?.rows) return;
     st.data = r; draw();
   };
-  const which = el("select", { "aria-label": "Which people", style: "max-width:200px;margin:0" }, ...[["all", "Everyone"], ["opened", "Opened"], ["unopened", "Sent, not opened"], ["waiting", "Waiting"], ["problem", "Skipped or unsure"]].map(([v, t]) => el("option", { value: v }, t)));
+  const which = el("select", { "aria-label": "Which people", style: "max-width:200px;margin:0" }, ...[["all", "Everyone"], ["opened", "Opened"], ["replied", "Replied"], ["ooo", "Out of office"], ["bounce", "Bounced"], ["blocked", "Refused by their server"], ["unopened", "Sent, nothing back"], ["waiting", "Waiting"], ["problem", "Skipped or unsure"]].map(([v, t]) => el("option", { value: v }, t)));
   which.value = st.show; which.addEventListener("change", () => { st.show = which.value; st.from = 0; read(); });
   const words = el("input", { type: "search", placeholder: "Find an address", "aria-label": "Find an address", style: "max-width:260px;margin:0" });
   words.value = st.q; words.addEventListener("change", () => { st.q = words.value.trim(); st.from = 0; read(); });
@@ -1285,11 +1296,12 @@ function inProgress() {
 const openCampaigns = new Set();
 let outboxTimer;
 async function sentView() {
+  lookBack().catch(() => {});
   clearTimeout(outboxTimer);
   page([["Outbox"]], el("header", {}, el("h1", {}, icon("tray"), "Outbox")),
     ...(outboxes ? [button("arrows-clockwise", "Refresh", async () => { await readOutboxes(); sentView(); }, "plain")] : []), ...(!outboxes ? [el("p", { class: "mute" }, "Looking…")] : !outboxes.length ? [el("div", { class: "card" }, "Nothing sent from hmail yet.")] : outboxes.map((c) => {
       const { queued, sent, opened } = c, list = peopleTable(c);
-      const box = el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.total || 1), value: String(sent), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + sent + " of " + c.total + " sent" + (c.track ? " · " + opened + " opened" + (sent ? " (" + Math.round((100 * opened) / sent) + "%)" : "") : "") + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its PIN" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
+      const box = el("details", { class: "card" }, el("summary", {}, el("b", {}, c.subject), el("progress", { max: String(c.total || 1), value: String(sent), style: "display:block;width:100%" }), el("span", { class: "mute" }, "  " + sent + " of " + c.total + " sent" + (c.track ? " · " + opened + " opened" + (sent ? " (" + Math.round((100 * opened) / sent) + "%)" : "") : "") + cameBack(c) + " · " + shortDay(c.at) + " · " + c.from + " · " + (c.status === "draft" ? "waiting for its PIN" : c.status === "scheduled" ? (queued + " waiting, sent" + (c.per ? " up to " + c.per + " a day" : "") + " from " + new Date(c.when).toLocaleString()) : c.status === "stopped" ? "cancelled" : queued ? queued + " waiting" : "finished"))),
         batches(c), el("div", { class: "preview-text" }, c.html ? Object.assign(el("div"), { innerHTML: clean(c.html) }) : el("div", {}, ...linked(c.text))), list.node,
         c.status === "draft" ? pinRow(c) : "",
         c.status === "scheduled" ? el("div", { class: "row" },

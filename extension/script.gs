@@ -8,6 +8,7 @@ var SHEETS = {
   Campaigns: ['id', 'at', 'subject', 'text', 'fromName', 'code', 'status', 'when', 'track', 'per', 'sig', 'review', 'html'],
   Sends: ['campaign', 'email', 'status', 'at', 'mark'],
   Opens: ['mark', 'at'],
+  Replies: ['email', 'kind', 'at'],
   Kept: ['part']
 };
 var BUDGET = 25000; // a request from the website stays short; the next one carries on
@@ -62,7 +63,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel', 'watch'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -98,6 +99,7 @@ function route_(name, query, body) {
   if (name === 'import') return import_(String(body.text || ''), String(body.source || '').slice(0, 160));
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
   if (name === 'block') return block_(String(body.emails || ''), !!body.remove);
+  if (name === 'watch') { keepWatching_(); watch_(); return { ok: true }; }
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
   if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
@@ -855,30 +857,107 @@ function opens_() {
 }
 // Counts only: a list may hold tens of thousands, and is looked through a page at a time.
 function outbox_() {
-  var opens = opens_(), by = {};
+  var opens = opens_(), back = back_(), by = {};
   read_('Sends').forEach(function (r) {
-    var t = by[r.campaign] || (by[r.campaign] = { total: 0, sent: 0, queued: 0, opened: 0, hours: {} });
+    var t = by[r.campaign] || (by[r.campaign] = { total: 0, sent: 0, queued: 0, opened: 0, ooo: 0, replied: 0, bounce: 0, blocked: 0, hours: {} });
     t.total++;
     if (r.status === 'queued') t.queued++;
     if (r.status !== 'sent') return;
     var hour = r.at.slice(0, 13), h = t.hours[hour] || (t.hours[hour] = { at: r.at, sent: 0, opened: 0 });
     t.sent++; h.sent++;
-    if (r.mark && opens[r.mark]) { t.opened++; h.opened++; }
+    var kind = result_(r, back, opens).kind;
+    if (kind && kind !== 'opened') t[kind]++;
+    // Someone who answered has read it; a bounce or an auto-reply has not, whatever loaded the picture.
+    if (kind === 'opened' || (kind === 'replied' && opens[r.mark])) { t.opened++; h.opened++; }
   });
   return { campaigns: read_('Campaigns').reverse().slice(0, 100).map(function (c) {
-    var t = by[c.id] || { total: 0, sent: 0, queued: 0, opened: 0, hours: {} };
+    var t = by[c.id] || { total: 0, sent: 0, queued: 0, opened: 0, ooo: 0, replied: 0, bounce: 0, blocked: 0, hours: {} };
     return { id: c.id, at: c.at, when: c.when, subject: c.subject, text: c.text, html: c.html, status: c.status, track: !!c.track, per: Number(c.per) || 0,
-      total: t.total, sent: t.sent, queued: t.queued, opened: t.opened, batches: Object.keys(t.hours).sort().map(function (k) { return t.hours[k]; }) };
+      total: t.total, sent: t.sent, queued: t.queued, opened: t.opened, ooo: t.ooo, replied: t.replied, bounced: t.bounce, refused: t.blocked, batches: Object.keys(t.hours).sort().map(function (k) { return t.hours[k]; }) };
   }) };
 }
 function recipients_(query) {
-  var opens = opens_(), id = String(query.id || ''), show = String(query.show || 'all'), q = String(query.q || '').toLowerCase(), from = Math.max(0, Number(query.from) || 0);
+  var opens = opens_(), back = back_(), id = String(query.id || ''), show = String(query.show || 'all'), q = String(query.q || '').toLowerCase(), from = Math.max(0, Number(query.from) || 0);
   var found = read_('Sends').filter(function (r) {
     if (r.campaign !== id || (q && r.email.indexOf(q) < 0)) return false;
-    var opened = !!(r.mark && opens[r.mark]);
-    return show === 'opened' ? opened : show === 'unopened' ? r.status === 'sent' && !opened : show === 'waiting' ? r.status === 'queued' : show === 'problem' ? r.status === 'skipped' || r.status === 'unsure' : true;
+    var kind = r.status === 'sent' ? result_(r, back, opens).kind : '';
+    return show === 'all' ? true : show === 'waiting' ? r.status === 'queued' : show === 'problem' ? r.status === 'skipped' || r.status === 'unsure' : show === 'unopened' ? r.status === 'sent' && !kind : kind === show;
   });
-  return { total: found.length, from: from, rows: found.slice(from, from + 100).map(function (r) { return { email: r.email, status: r.status, at: r.at, opened: (r.mark && opens[r.mark]) || '' }; }) };
+  return { total: found.length, from: from, rows: found.slice(from, from + 100).map(function (r) {
+    var x = r.status === 'sent' ? result_(r, back, opens) : { kind: '', at: '' };
+    return { email: r.email, status: r.status, at: r.at, result: x.kind, resultAt: x.at, opened: x.kind === 'opened' ? x.at : '' };
+  }) };
+}
+
+// ---- what came back ----
+// Bounces take an address off the list. Automatic replies are told apart from people answering, and neither from an open.
+/** A timer of its own, so this goes on with no browser open. */
+function watch() { locked_(watch_); }
+function keepWatching_() {
+  try {
+    if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'watch'; })) ScriptApp.newTrigger('watch').timeBased().everyMinutes(15).create();
+  } catch (e) { console.log('No timer for replies: ' + e); }
+}
+function automatic_(m) {
+  var sent = String(m.getHeader('Auto-Submitted') || '');
+  return (sent !== '' && !/^no/i.test(sent)) || !!m.getHeader('X-Autoreply') || !!m.getHeader('X-Autorespond') || /auto.?reply/i.test(String(m.getHeader('Precedence') || '')) ||
+    /^\s*(re:\s*)?(automatic reply|auto(matic)?[- ]?(reply|response)|automated (reply|response)|ooo\b)|out of (the )?office|autoreply/i.test(m.getSubject());
+}
+function each_(query, f) {
+  for (var from = 0; from < 500; from += 100) {
+    var threads = GmailApp.search(query, from, 100);
+    (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages) { messages.forEach(f); });
+    if (threads.length < 100) return;
+  }
+}
+// Only what arrived since the last look, with an hour's overlap, so it stays well inside Gmail's daily limits.
+function watch_() {
+  var p = PropertiesService.getScriptProperties(), me = me_(), started = Date.now();
+  var campaigns = read_('Campaigns').filter(function (c) { return c.status !== 'draft' && Date.parse(c.at) > started - 14 * 864e5; });
+  if (!campaigns.length) return;
+  var since = Number(p.getProperty('WATCHED')) || Math.min.apply(null, campaigns.map(function (c) { return Date.parse(c.at); }));
+  var floor = since - 3600000, after = 'in:anywhere after:' + Math.floor(floor / 1000);
+  var traces = {}, found = {}, bounced = false;
+  read_('Traces').forEach(function (r) { traces[r.email + ' ' + r.kind] = r; });
+  read_('Replies').forEach(function (r) { found[r.email + ' ' + r.kind] = r; });
+  each_(after + ' {from:mailer-daemon from:postmaster}', function (m) {
+    if (m.getDate().getTime() < floor || !/^(mailer-daemon|postmaster)@/.test(addresses_(m.getFrom()).pop() || '')) return;
+    bounces_(m.getRawContent().slice(0, 30000)).forEach(function (b) {
+      var k = b[0] + ' ' + b[1], at = m.getDate().toISOString();
+      if (!traces[k] || traces[k].at < at) { newer_(traces, b[0], b[1], at); bounced = true; }
+    });
+  });
+  var subjects = campaigns.map(function (c) { return String(c.subject).replace(/["{}()]/g, ' ').trim(); }).filter(function (x, i, all) { return x && all.indexOf(x) === i; });
+  var about = subjects.map(function (x) { return 'subject:"' + x + '"'; }).concat(['subject:"automatic reply"', 'subject:"out of office"', 'subject:"auto reply"', 'subject:autoreply', 'subject:"automated response"']);
+  each_(after + ' -from:me {' + about.join(' ') + '}', function (m) {
+    var from = addresses_(m.getFrom()).pop();
+    if (!from || from === me || m.getDate().getTime() < floor || /^(mailer-daemon|postmaster)@/.test(from)) return;
+    var auto = automatic_(m), subject = String(m.getSubject()).toLowerCase();
+    // A person's answer counts only if it is about what was sent. "unsubscribe" is dealt with elsewhere.
+    if (!auto && !subjects.some(function (x) { return subject.indexOf(x.toLowerCase()) >= 0; })) return;
+    newer_(found, from, auto ? 'ooo' : 'replied', m.getDate().toISOString());
+  });
+  write_('Replies', values_(found));
+  if (bounced) {
+    write_('Traces', values_(traces));
+    var talk = {}; read_('Threads').forEach(function (r) { talk[r.thread + ' ' + r.email] = r; });
+    sort_(traces, talk);
+  }
+  p.setProperty('WATCHED', String(started));
+}
+// For each address, when something last came back and of what sort.
+function back_() {
+  var back = {};
+  read_('Traces').forEach(function (r) { if (r.kind === 'bounce' || r.kind === 'blocked') (back[r.email] || (back[r.email] = {}))[r.kind] = r.at; });
+  read_('Replies').forEach(function (r) { (back[r.email] || (back[r.email] = {}))[r.kind] = r.at; });
+  return back;
+}
+// The one thing to say about a message that went: it bounced, was refused, was answered, met an auto-reply, or was opened.
+function result_(r, back, opens) {
+  var b = back[r.email] || {}, after = new Date(Date.parse(r.at) - 120000).toISOString();
+  var kind = ['bounce', 'blocked', 'replied', 'ooo'].filter(function (k) { return b[k] && b[k] >= after; })[0];
+  if (kind) return { kind: kind, at: b[kind] };
+  return r.mark && opens[r.mark] ? { kind: 'opened', at: opens[r.mark] } : { kind: '', at: '' };
 }
 
 // ---- the backup ----
