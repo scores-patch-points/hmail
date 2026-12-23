@@ -709,6 +709,15 @@ function send_(id, code) {
         batch.forEach(function (r) { r.status = 'sent'; }); sent += batch.length; room -= batch.length;
       }
     } catch (e) {
+      // Google's daily allowance is used up: nothing in hand went. It all waits, and the timer tries again.
+      if (/too many times|quota/i.test(String(e.message || e))) {
+        batch.forEach(function (r) { if (r.status === 'sending') { r.status = 'queued'; r.at = ''; } });
+        patch_('Sends', rows, batch);
+        campaigns.forEach(function (x) { if (x.id === id) { x.status = 'scheduled'; x.when = new Date(Date.now() + 3 * 36e5).toISOString(); } });
+        write_('Campaigns', campaigns);
+        try { timer_(true); } catch (x) { console.log('No timer: ' + x); }
+        return { error: 'Google\'s daily limit is used up. The rest waits and is tried again by itself.', wait: true };
+      }
       // The one in hand may or may not have gone. Those after it certainly did not, and wait.
       batch.forEach(function (r, i) { if (r.status === 'sending') { r.status = c.track && i > at ? 'queued' : 'unsure'; if (r.status === 'queued') r.at = ''; } });
       patch_('Sends', rows, batch);
@@ -778,7 +787,7 @@ function runDue() {
       var r;
       do { r = send_(c.id, ''); } while (r.ok && r.left && !r.capped && r.sent && Date.now() - started < 150000);
       // After a refusal from Gmail it is left for you to look at, never tried again by itself.
-      if (r.error) finish_(c.id, 'approved'); else if (!r.left) finish_(c.id, 'done');
+      if (r.error) { if (!r.wait) finish_(c.id, 'approved'); } else if (!r.left) finish_(c.id, 'done');
     });
     idle_(read_('Campaigns'));
   });
@@ -896,7 +905,7 @@ function recipients_(query) {
 
 // ---- what came back ----
 // Bounces take an address off the list. Automatic replies are told apart from people answering, and neither from an open.
-// Every five minutes while mail is going out and for a day after; then once a day for late failures, for two weeks; then off.
+// Every half hour while mail is going out (Google rations how often a script may read mail) and for a day after; then once a day for late failures, for two weeks; then off.
 /** pace is 'often', 'daily' or '' for off. from is when the send being followed began. */
 function sending_() {
   var now = Date.now(), lately = new Date(now - 14 * 864e5).toISOString(), ids = {}, from = 0, last = '', queued = false;
@@ -925,7 +934,7 @@ function keepWatching_(pace, afresh) {
     if (!afresh && p.getProperty('PACE') === pace && watchers_().length) return;
     stopWatching_();
     var timer = ScriptApp.newTrigger('watch').timeBased();
-    (pace === 'daily' ? timer.everyDays(1) : timer.everyMinutes(5)).create();
+    (pace === 'daily' ? timer.everyDays(1) : timer.everyMinutes(30)).create();
     p.setProperty('PACE', pace);
   } catch (e) { console.log('No timer for replies: ' + e); }
 }
@@ -980,8 +989,9 @@ function watch_() {
 // nothing is deleted, and a conversation a person has written in stays where it is.
 var CLEARED = 'hmail/bounces and auto-replies';
 function clear_() {
-  var p = PropertiesService.getScriptProperties(), me = me_(), started = Date.now(), moved = 0, label = null, whole = true;
-  var since = p.getProperty('SWEPT') ? ' after:' + Math.floor(sending_().from / 1000) : '';
+  var me = me_(), started = Date.now(), moved = 0, label = null;
+  // Only what arrived since the send began: reading the whole inbox would use up the day's allowance.
+  var since = ' after:' + Math.floor((sending_().from || started) / 1000);
   var noise = function (m) {
     var from = addresses_(m.getFrom()).pop() || '';
     return from === me || /^(mailer-daemon|postmaster)@/.test(from) || automatic_(m);
@@ -1007,9 +1017,7 @@ function clear_() {
       kept += threads.length - away.length;
       if (threads.length < 100) return;
     }
-    whole = false;
   });
-  if (whole) p.setProperty('SWEPT', '1');
   return moved;
 }
 // For each address, when something last came back and of what sort.
