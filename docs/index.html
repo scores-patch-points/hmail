@@ -301,7 +301,7 @@ const Kept = (() => {
   }).catch(() => {}));
   // The backup is the same log, made fresh from what is true now, without message bodies.
   const b64 = (bytes) => { let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
-  const snapshot = async (accounts) => { await turn; if (!key || !log.length) return ""; const all = await Pharos.fold(log, key); return b64(await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), inbox: all.inbox, mail: Object.fromEntries([...all.mail].slice(0, 500)), accounts })); };
+  const snapshot = async (accounts) => { await turn; if (!key || !log.length) return ""; const all = await Pharos.fold(log, key); return b64(await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), inbox: all.inbox, mail: Object.fromEntries(all.mail), accounts })); };
   // Another device's copy is taken in only where this one holds nothing.
   const restore = async (name, sealed) => {
     const bytes = Uint8Array.from(atob(sealed), (c) => c.charCodeAt(0)), all = await Pharos.fold(bytes, key);
@@ -866,6 +866,7 @@ let backedUp = "";
 async function backup() {
   if (!isScript() || !localStorage.getItem("token:" + server)) return;
   const what = JSON.stringify([store?.d.contacts.map(mark), mailbox.threads?.map((t) => t.id + t.at), extras()]);
+  if (mailbox.loading && backedUp) return;
   if (what === backedUp) return;
   const sealed = await Kept.snapshot(extras()).catch(() => "");
   if (sealed && (await api("keep", { sealed }).catch(() => ({}))).ok) backedUp = what;
@@ -1025,6 +1026,7 @@ async function readInbox() {
   }
   mailbox.loading = false;
   redraw();
+  backup();
 }
 // The first conversations are fetched before they are clicked.
 async function readAhead() {
