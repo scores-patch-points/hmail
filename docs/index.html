@@ -101,6 +101,8 @@ button.brand{border:0;background:none;padding:4px 8px 4px 0;font-size:18px;font-
 .stats button.card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;font:inherit}.stats button.card b{font-size:28px}
 .switch{display:flex;gap:10px;align-items:center;margin:8px 0}.switch input{width:auto;margin:0}
 .side .switch{margin:4px 0;font-size:13px;overflow-wrap:anywhere}.side .switch small{margin-left:auto}
+.inbox{display:grid;grid-template-columns:340px 1fr;gap:16px;align-items:start}.mails{padding:6px;max-height:75vh;overflow:auto}.mail{display:grid;grid-template-columns:1fr auto;gap:0 8px;width:100%;text-align:left;border:0;border-radius:9px;padding:10px 12px;justify-content:stretch;font-weight:400}.mail>span,.mail>small{grid-column:1/-1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mail.unread>span{font-weight:650}.mail[aria-pressed=true]{background:var(--tint)}.letter{border-top:1px solid var(--line);padding:12px 0}.letter .body{white-space:pre-wrap;overflow-wrap:anywhere}.tabs{margin-bottom:12px}.tabs .item{width:auto}
+@media(max-width:760px){.inbox{grid-template-columns:1fr}}
 .figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
@@ -239,18 +241,19 @@ const go = (to, more = {}) => { view = to; if (to === "contacts") { note = ""; f
 const address = () => view === "home" ? "" : "#" + view + (view === "message" || view === "person" ? "/" + encodeURIComponent(opened) : view === "contacts" && filter.list ? "/" + encodeURIComponent(filter.list) : "");
 function readAddress() {
   const [name, arg = ""] = location.hash.slice(1).split("/");
-  view = ["new", "outbox", "contacts", "brand", "message", "person"].includes(name) ? name : "home";
+  view = ["new", "inbox", "outbox", "contacts", "brand", "message", "person"].includes(name) ? name : "home";
   if (view === "message" || view === "person") opened = decodeURIComponent(arg);
   if (view === "contacts") filter.list = decodeURIComponent(arg);
 }
 // The bar says where you can go; the trail under it says where you are.
 function topbar() {
   const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
-  const tab = (to, name, label) => isScript() && to !== "contacts" && to !== "home" ? "" : el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
+  const link = (to, name, label) => el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
+  const tab = (to, name, label) => isScript() ? (["home", "inbox", "contacts"].includes(to) ? link(to, name, label) : "") : to === "inbox" ? "" : link(to, name, label);
   return el("nav", { class: "top", "aria-label": "Main" }, el("button", { type: "button", class: "brand", "aria-label": "hmail home", onclick: () => go("home") }, wordmark()),
-    tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
+    tab("home", "house", "Home"), tab("inbox", "envelope-simple", "Inbox"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); Kept.drop(server); people.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -555,7 +558,7 @@ function contacts(d, s) {
     const own = [...lists.keys()].filter((l) => !BUILT_IN.includes(l)), waiting = d.contacts.filter((c) => c.waiting).length;
     side.replaceChildren(item("Everyone", d.contacts.length, !filter.list && !filter.waiting, () => narrow({ list: "", waiting: false })),
       list("Clients"), list("Marketing", "Marketing to you"),
-      waiting ? item("Waiting on you", waiting, !!filter.waiting, () => narrow({ list: "", waiting: true })) : "",
+      waiting && !isScript() ? item("Waiting on you", waiting, !!filter.waiting, () => narrow({ list: "", waiting: true })) : "",
       list("Bouncy"), own.length ? el("h3", {}, "Your lists") : "", ...own.map((l) => list(l)), ...(isScript() ? sourceSwitches(() => { adding.hidden = false; adding.scrollIntoView({ block: "nearest" }); }) : []));
   };
   const showBar = (found) => {
@@ -841,12 +844,13 @@ function sellerDomains() {
     el("div", { class: "row" }, button("check", "Save", () => setSources({ never: never.value.toLowerCase().split(/[\s,]+/).map((x) => x.replace(/^.*@/, "")).filter((x) => x.includes(".")) }))));
 }
 function paint() {
-  if (view !== "contacts" && view !== "person") view = "home";
+  if (!["contacts", "person", "inbox"].includes(view)) view = "home";
   sender = store.s.sender;
   if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
   app.classList.toggle("wide", view === "contacts");
   if (view === "person") return person();
   if (view === "contacts") return contacts(seen(), store.s);
+  if (view === "inbox") return inboxView();
   scriptHome(seen());
 }
 const typing = () => document.activeElement.matches("input, textarea, select");
@@ -909,13 +913,67 @@ async function ahead() {
     if (people.get(c.email)?.stamp !== stamp(c.email)) await fetchPerson(c.email).catch(() => {});
   }
 }
+// ---- the inbox ----
+const mailbox = { threads: null, open: "", all: false, read: new Map(), drafts: new Map(), loading: false, at: 0, error: "" };
+const marketer = (email) => { const c = store && seen().contacts.find((x) => x.email.toLowerCase() === email); const d = email.split("@")[1] || ""; return c ? c.type === "Marketing" : SELLERS.test(d) || ROBOT.test(email); };
+const owed = (t) => t.waiting && !marketer(t.email);
+const nameOf = (who) => who.replace(/<[^>]*>/g, "").replace(/"/g, "").trim() || who.replace(/[<>]/g, "");
+async function readInbox() {
+  if (mailbox.loading) return;
+  mailbox.loading = true;
+  const r = await api("inbox").catch(() => ({ error: "Could not reach your script." }));
+  Object.assign(mailbox, { loading: false, at: Date.now(), error: r.error || "", threads: r.threads || mailbox.threads });
+  if (view === "inbox" && !typing()) inboxView();
+}
+async function openThread(id) {
+  mailbox.open = id;
+  inboxView();
+  const r = await api("thread?id=" + encodeURIComponent(id));
+  mailbox.read.set(id, r);
+  if (view === "inbox" && mailbox.open === id) inboxView();
+}
+function conversation(t) {
+  const d = mailbox.read.get(t.id);
+  if (!d) return el("div", { class: "card" }, el("p", { class: "mute" }, "Opening…"));
+  if (d.error) return el("div", { class: "card" }, d.error);
+  const box = el("textarea", { rows: "6", placeholder: "Write your reply", "aria-label": "Your reply" });
+  box.value = mailbox.drafts.get(t.id) || "";
+  box.addEventListener("input", () => mailbox.drafts.set(t.id, box.value));
+  const last = [...d.messages].reverse().find((m) => !m.out), many = last && (last.to + "," + (last.cc || "")).split(",").filter((x) => x.includes("@")).length > 1;
+  const all = el("input", { type: "checkbox" }), said = el("span", { class: "mute", role: "status" });
+  const send = button("paper-plane-tilt", "Send reply", async () => {
+    if (!box.value.trim()) return;
+    send.disabled = true; said.textContent = "Sending…";
+    const r = await api("reply", { id: t.id, text: box.value, all: all.checked }).catch(() => ({ error: "No answer came back. Look in Sent before sending again." }));
+    if (r.error) { send.disabled = false; said.textContent = r.error; return; }
+    mailbox.drafts.delete(t.id); t.waiting = false; mailbox.read.delete(t.id); box.blur(); openThread(t.id);
+  }, "primary");
+  return el("div", { class: "card" }, el("h2", {}, d.messages.at(-1)?.subject || t.subject),
+    el("div", { class: "row" }, el("button", { type: "button", class: "plain", onclick: () => go("person", { id: t.email }) }, t.email), el("span", { class: "spacer" }),
+      button("archive", "Archive", async () => { const r = await api("archive", { id: t.id }); if (r.error) return alert(r.error); mailbox.threads = mailbox.threads.filter((x) => x.id !== t.id); mailbox.open = ""; inboxView(); }, "plain")),
+    ...d.messages.map((m) => el("div", { class: "letter" + (m.out ? " mine" : "") }, el("small", { class: "mute" }, (m.out ? "You" : nameOf(m.from)) + " · " + new Date(m.at).toLocaleString()), el("div", { class: "body" }, m.text || "(no words in this one)"), m.files.length ? el("small", { class: "mute" }, "Attached: " + m.files.join(", ")) : "")),
+    last ? el("div", {}, box, el("div", { class: "row" }, send, many ? el("label", { class: "switch" }, all, el("span", {}, "Reply to everyone")) : "", said)) : el("p", { class: "mute" }, "Waiting for them to write back."));
+}
+function inboxView() {
+  if (Date.now() - mailbox.at > 6e4) readInbox();
+  const shown = (mailbox.threads || []).filter((t) => mailbox.all || owed(t));
+  const current = (mailbox.threads || []).find((t) => t.id === mailbox.open);
+  const tab = (on, label, all) => el("button", { type: "button", class: "item", "aria-pressed": String(on), onclick: () => { mailbox.all = all; inboxView(); } }, el("span", {}, label));
+  page([["Inbox"]], el("header", {}, el("h1", {}, icon("envelope-simple"), "Inbox"), button("arrows-clockwise", "Refresh", () => { mailbox.read.clear(); mailbox.at = 0; inboxView(); })),
+    mailbox.error ? el("div", { class: "card note", role: "status" }, mailbox.error) : "",
+    el("div", { class: "row tabs" }, tab(!mailbox.all, "Waiting on you" + (mailbox.threads ? " (" + mailbox.threads.filter(owed).length + ")" : ""), false), tab(mailbox.all, "Everything", true)),
+    el("div", { class: "inbox" },
+      el("div", { class: "card mails" }, !mailbox.threads ? el("p", { class: "mute" }, "Reading your inbox…") : shown.length ? shown.map((t) => el("button", { type: "button", class: "mail" + (t.unread ? " unread" : ""), "aria-pressed": String(t.id === mailbox.open), onclick: () => openThread(t.id) },
+        el("b", {}, nameOf(t.who)), el("time", {}, shortDay(t.at)), el("span", {}, t.subject), el("small", { class: "mute" }, t.snippet))) : el("p", { class: "mute" }, "Nothing is waiting on you.")),
+      current ? conversation(current) : el("div", { class: "card" }, el("p", { class: "mute" }, "Choose a conversation."))));
+}
 function scriptHome(d) {
   const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
   const inList = (l) => d.contacts.filter((c) => (c.lists || "").split("\n").includes(l)).length;
   page([], el("header", {}, el("h1", {}, icon("house"), "Home")), el("div", { class: "stats" },
     tile("users", "People", d.contacts.length, {}),
     tile("buildings", "Clients", inList("Clients"), { list: "Clients" }),
-    tile("clock", "Waiting on you", d.contacts.filter((c) => c.waiting).length, { waiting: true }),
+    el("button", { type: "button", class: "card tile", onclick: () => go("inbox") }, el("span", {}, icon("clock"), " Waiting on you"), el("b", {}, mailbox.threads ? mailbox.threads.filter(owed).length : d.contacts.filter((c) => c.waiting).length)),
     tile("megaphone", "Marketing to you", inList("Marketing"), { list: "Marketing" }),
     tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })));
 }
