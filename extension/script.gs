@@ -655,9 +655,9 @@ function sigClean_(sig) {
 function message_html_(text, sig, mark, html) {
   var signed = !sig ? '' : '<br><br>' + (formatted_(sig) ? sig : markup_(sig));
   return '<div dir="ltr" style="background:#f4f3f7;padding:24px 12px">' +
-    '<table role="presentation" align="center" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e6e4ea;border-radius:10px;border-collapse:separate"><tr>' +
+    '<table role="presentation" align="center" width="760" cellpadding="0" cellspacing="0" style="width:100%;max-width:760px;margin:0 auto;background:#ffffff;border:1px solid #e6e4ea;border-radius:10px;border-collapse:separate"><tr>' +
     '<td style="padding:32px 32px;text-align:left;color:#222222;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6">' + (html || markup_(text)) + signed + '</td></tr></table>' +
-    '<div style="max-width:600px;margin:0 auto;text-align:center;font-family:Arial,Helvetica,sans-serif">' + footerHtml_(mark) + '</div></div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
+    '<div style="max-width:760px;margin:0 auto;text-align:center;font-family:Arial,Helvetica,sans-serif">' + footerHtml_(mark) + '</div></div>' + (mark ? '<img src="' + PropertiesService.getScriptProperties().getProperty('HOME') + '?o=' + mark + '" width="1" height="1" alt="">' : '');
 }
 function words_(c, mark) { return plain_(c.text + (c.sig ? '\n\n' + sigText_(c.sig) : '')) + footer_(mark); }
 // Tracked mail goes one to a person, so an open can be told apart; otherwise fifty to a message, hidden from each other.
