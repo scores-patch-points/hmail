@@ -97,7 +97,7 @@ function route_(name, query, body) {
   if (name === 'google') return google_();
   if (name === 'import') return import_(String(body.text || ''), String(body.source || '').slice(0, 160));
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
-  if (name === 'block') return block_(String(body.emails || ''));
+  if (name === 'block') return block_(String(body.emails || ''), !!body.remove);
   if (name === 'allow') return allow_(String(body.emails || ''));
   if (name === 'settings') return settings_(body);
   if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
@@ -247,9 +247,10 @@ function sort_(traces, threads) {
 function state_() {
   var p = PropertiesService.getScriptProperties();
   return { status: 200, script: true, sender: me_(), schedules: true, fromName: me_(), profile: profile_(), cap: cap_(), today: today_(), checked: true, campaigns: [], review: null, brand: null, template: null, highlevel: null,
-    sheet: book_().getUrl(), blocked: read_('Contacts').filter(function (c) { return c.blocked; }).map(function (c) { return c.email; }).sort() };
+    sheet: book_().getUrl(), never: never_(), blocked: read_('Contacts').filter(function (c) { return c.blocked; }).map(function (c) { return c.email; }).concat(never_().filter(function (x) { return x.indexOf('@') > 0; })).filter(function (e, at, all) { return all.indexOf(e) === at; }).sort() };
 }
 function contacts_() {
+  var barred = barred_(never_());
   var p = PropertiesService.getScriptProperties(), traces = {}, threads = {};
   read_('Traces').forEach(function (r) { traces[r.email + ' ' + r.kind] = r; });
   read_('Threads').forEach(function (r) { threads[r.thread + ' ' + r.email] = r; });
@@ -260,7 +261,7 @@ function contacts_() {
     historyError: p.getProperty('SYNC_ERROR'), settings: saved_(), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
     contacts: people.map(function (c) {
       var h = found.get(c.email), m = measured[c.email.toLowerCase()] || { talks: 0, heard: '', waiting: false };
-      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting, bulk: !!traces[c.email.toLowerCase() + ' bulk'],
+      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked || barred(c.email, c.name), lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting, bulk: !!traces[c.email.toLowerCase() + ' bulk'],
         sources: sources_(c).concat(measured[c.email.toLowerCase()] ? 'Mail: ' + me_() : []).join('\n') };
     })
   };
@@ -352,8 +353,10 @@ function key_(email) {
 function merge_(incoming) {
   var people = read_('Contacts'), byKey = {}, added = 0;
   people.forEach(function (c) { byKey[key_(c.email)] = c; });
+  var barred = barred_(never_());
   incoming.forEach(function (n) {
     var k = key_(n.email), c = byKey[k];
+    if (!c && barred(n.email, n.name)) return;
     if (!c) { c = byKey[k] = { email: n.email.toLowerCase(), name: '', type: '', lists: 'All', blocked: '' }; people.push(c); added++; }
     if (n.name) c.name = n.name;
     if (n.type) c.type = n.type;
@@ -405,8 +408,9 @@ function list_(name, emails, remove) {
   if (!name || /[;\n]/.test(name)) return { error: 'Give the list a plain name.' };
   var want = {}, people = read_('Contacts');
   emails.forEach(function (e) { want[String(e).toLowerCase()] = true; });
+  var barred = barred_(never_());
   people.forEach(function (c) {
-    if (!want[c.email.toLowerCase()]) return;
+    if (!want[c.email.toLowerCase()] || (!remove && barred(c.email, c.name))) return;
     var lists = lists_(c).filter(function (l) { return l !== name; });
     if (!remove) lists.push(name);
     c.lists = lists.join(';');
@@ -414,10 +418,40 @@ function list_(name, emails, remove) {
   write_('Contacts', people);
   return { ok: true };
 }
-function block_(text) {
-  var found = addresses_(text);
-  if (found.length) merge_(found.map(function (e) { return { email: e, blocked: 'yes' }; }));
-  return { ok: true };
+// The do-not-email list holds addresses, @domains and names. Nobody on it is added, put on a list or written to.
+function block_(text, remove) {
+  var had = never_(), next = had.slice();
+  String(text).split(/[\n,;]+/).forEach(function (line) {
+    var found = /\S@/.test(line) ? addresses_(line) : [line.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 120)];
+    found.forEach(function (entry) {
+      // A name needs three letters or more, so a stray initial cannot silence half the list.
+      if (remove) next = next.filter(function (x) { return x !== entry; });
+      else if (entry.replace(/[^a-z0-9\u00c0-\u024f]/g, '').length >= 3 && next.indexOf(entry) < 0) next.push(entry);
+    });
+  });
+  if (next.join('\n') !== had.join('\n')) {
+    PropertiesService.getScriptProperties().setProperty('NEVER', JSON.stringify(next));
+    keepSettings_(profile_(), saved_());
+  }
+  return { ok: true, never: next };
+}
+function never_() { restore_(); return JSON.parse(PropertiesService.getScriptProperties().getProperty('NEVER') || '[]'); }
+function words_apart_(s) { return ' ' + String(s || '').toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, ' ').trim() + ' '; }
+function barred_(list) {
+  var rules = list.map(function (entry) {
+    if (entry.charAt(0) === '@' || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(entry)) {
+      var domain = entry.replace(/^@/, '');
+      return function (email) { var at = email.split('@')[1] || ''; return at === domain || at.slice(-domain.length - 1) === '.' + domain; };
+    }
+    if (entry.indexOf('@') > 0) return function (email) { return key_(email) === key_(entry); };
+    var want = words_apart_(entry), tight = want.replace(/ /g, '');
+    // A name matches the contact's name, or the front of the address however it is run together.
+    return function (email, name) {
+      var front = words_apart_(email.split('@')[0]);
+      return words_apart_(name).indexOf(want) >= 0 || front.indexOf(want) >= 0 || (tight.length >= 6 && front.replace(/ /g, '').indexOf(tight) >= 0);
+    };
+  });
+  return function (email, name) { var e = String(email || '').toLowerCase(); return rules.some(function (rule) { return rule(e, name); }); };
 }
 /** A name someone typed wins over anything guessed or imported before it. */
 function name_(email, name) {
@@ -480,13 +514,15 @@ function leaveLink_(mark) {
   var home = PropertiesService.getScriptProperties().getProperty('HOME');
   return mark && home ? home + '?u=' + mark : 'mailto:' + me_() + '?subject=unsubscribe';
 }
-// The website's page for it, told which script to speak to.
+// The link in the mail goes to a short address that passes it on. It carries a random code and which script to tell,
+// never a name or an address.
+var UNSUBSCRIBE_AT = 'https://hyphae.social/hmail/';
 function unsubscribeLink_(mark) {
   var id = (leaveLink_(mark).match(/\/s\/([\w-]+)\/exec/) || [])[1];
-  return id ? SITE + 'unsubscribe.html?s=' + id + '&u=' + mark : leaveLink_(mark);
+  return id ? UNSUBSCRIBE_AT + '?u=' + mark + '&s=' + id : leaveLink_(mark);
 }
 function footer_(mark) { return '\n\n--\nUnsubscribe: ' + unsubscribeLink_(mark); }
-function footerHtml_(mark) { return '<div style="margin-top:24px;font-size:12px;color:#8a8a8a">Don\'t want these emails? <a href="' + unsubscribeLink_(mark) + '" style="color:#8a8a8a">Unsubscribe</a></div>'; }
+function footerHtml_(mark) { return '<div style="margin-top:24px;font-size:12px;color:#8a8a8a">Don\'t want these emails? <a href="' + unsubscribeLink_(mark).replace(/&/g, '&amp;') + '" style="color:#8a8a8a">Unsubscribe</a></div>'; }
 // The link opens a page on the website, which asks first because mail scanners follow links by themselves.
 // Only its button takes anyone off. Older links come straight here and are asked the same way.
 function leave_(mark, yes, json) {
@@ -510,6 +546,8 @@ function allow_(emails) {
   var since = JSON.parse(p.getProperty('ALLOWED') || '{}'), now = Date.now(), n = 0;
   people.forEach(function (c) { var e = c.email.toLowerCase(); if (list.indexOf(e) >= 0 && c.blocked) { c.blocked = ''; since[e] = now; n++; } });
   if (n) { write_('Contacts', people); p.setProperty('ALLOWED', JSON.stringify(since)); }
+  var never = never_(), left = never.filter(function (x) { return list.indexOf(x) < 0; });
+  if (left.length < never.length) { p.setProperty('NEVER', JSON.stringify(left)); keepSettings_(profile_(), saved_()); n += never.length - left.length; }
   return { ok: true, allowed: n };
 }
 // Anyone who has written "unsubscribe" as a subject is not written to again.
@@ -525,8 +563,8 @@ function unsubscribed_() {
   if (found.length) merge_(found);
 }
 function stopped_() {
-  var out = {};
-  read_('Contacts').forEach(function (c) { if (c.blocked || lists_(c).indexOf('Bouncy') >= 0 || c.health === 'Bouncy') out[c.email.toLowerCase()] = true; });
+  var out = {}, barred = barred_(never_());
+  read_('Contacts').forEach(function (c) { if (c.blocked || barred(c.email, c.name) || lists_(c).indexOf('Bouncy') >= 0 || c.health === 'Bouncy') out[c.email.toLowerCase()] = true; });
   return out;
 }
 /** Holds a campaign. Unless another of your accounts has already had it approved, a draft in this Gmail carries the code that releases it. */
@@ -545,8 +583,8 @@ function draft_(body) {
   var per = Math.max(0, Math.floor(Number(body.per) || 0));
   var track = body.track && PropertiesService.getScriptProperties().getProperty('HOME') ? 'yes' : '';
   unsubscribed_();
-  var no = stopped_(), seen = {}, to = [];
-  (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !seen[e]) { seen[e] = true; to.push(e); } });
+  var no = stopped_(), barred = barred_(never_()), seen = {}, to = [];
+  (body.emails || []).forEach(function (e) { e = String(e).toLowerCase(); if (/^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/.test(e) && !no[e] && !barred(e) && !seen[e]) { seen[e] = true; to.push(e); } });
   if (!to.length) return { error: 'Nobody on that list can be written to.' };
   var id = Utilities.getUuid(), code = body.approved ? '' : String(100000 + Math.floor(Math.random() * 900000)), at = new Date().toISOString();
   // The preview arrives in your own inbox, looking as the message will, with a PIN. Nothing goes until the PIN is given back.
@@ -620,7 +658,7 @@ function send_(id, code) {
     room = Math.min(room, Number(c.per) - rows.filter(function (r) { return r.campaign === id && r.at > since && (r.status === 'sent' || r.status === 'sending'); }).length);
   }
   var waiting = rows.filter(function (r) { return r.campaign === id && r.status === 'queued'; });
-  var held = waiting.filter(function (r) { return no[r.email]; });
+  var barred = barred_(never_()), held = waiting.filter(function (r) { return no[r.email] || barred(r.email); });
   held.forEach(function (r) { r.status = 'skipped'; });
   if (held.length) write_('Sends', rows);
   waiting = waiting.filter(function (r) { return r.status === 'queued'; });
@@ -748,7 +786,7 @@ function settingsDraft_() {
   return GmailApp.getDrafts().filter(function (d) { return d.getMessage().getSubject() === SETTINGS_SUBJECT; })[0] || null;
 }
 function keepSettings_(profile, settings) {
-  var file = Utilities.newBlob(JSON.stringify({ profile: profile, settings: settings }), 'application/json', 'hmail-settings.json');
+  var file = Utilities.newBlob(JSON.stringify({ profile: profile, settings: settings, never: JSON.parse(PropertiesService.getScriptProperties().getProperty('NEVER') || '[]') }), 'application/json', 'hmail-settings.json');
   var body = 'DO NOT DELETE and do not send. hmail keeps your settings in the file on this draft.';
   var draft = settingsDraft_();
   draft = draft ? draft.update(me_(), SETTINGS_SUBJECT, body, { attachments: [file] }) : GmailApp.createDraft(me_(), SETTINGS_SUBJECT, body, { attachments: [file] });
@@ -764,6 +802,7 @@ function restore_() {
     if (draft) found = JSON.parse(draft.getMessage().getAttachments()[0].getDataAsString());
   } catch (e) { console.log('Settings not read back: ' + e); }
   p.setProperty('PROFILE', JSON.stringify(found.profile || {}));
+  if (found.never && !p.getProperty('NEVER')) p.setProperty('NEVER', JSON.stringify(found.never));
   if (found.settings && !p.getProperty('SETTINGS')) p.setProperty('SETTINGS', JSON.stringify(found.settings));
 }
 function profile_() {
