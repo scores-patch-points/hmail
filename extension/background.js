@@ -26,7 +26,7 @@ const person = {
 async function begin() {
   // The script goes in exactly as it was shipped with this helper; nothing is fetched to be run.
   const code = await (await fetch(chrome.runtime.getURL("script.gs"))).text();
-  tab = (await chrome.tabs.create({ url: "https://accounts.google.com/AccountChooser?continue=" + encodeURIComponent("https://script.new") })).id;
+  tab = (await chrome.tabs.create({ url: "https://accounts.google.com/AccountChooser?continue=" + encodeURIComponent("https://script.google.com/create") })).id;
   say("Choose the Google account you want to add, in the tab that just opened.");
   const out = await teach({ code, hands, person });
   if (!out.done) return say("Stopped at " + out.at + " (" + out.why + "). You can finish by hand with the steps below.");
