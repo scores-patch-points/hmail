@@ -63,7 +63,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel', 'watch', 'requeue', 'hand', 'marksent'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel', 'watch', 'requeue', 'hand', 'marksent', 'notsent'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -106,6 +106,7 @@ function route_(name, query, body) {
   }
   if (name === 'hand') return hand_(String(body.id || ''), Number(body.drafts) || 0);
   if (name === 'marksent') return marksent_(String(body.id || ''), body.emails || []);
+  if (name === 'notsent') return notsent_(String(body.id || ''), String(body.like || ''));
   if (name === 'requeue') return requeue_(String(body.id || ''));
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
@@ -780,6 +781,20 @@ function marksent_(id, emails) {
   if (n) write_('Sends', rows);
   if (!rows.some(function (r) { return r.campaign === id && r.status === 'queued'; })) finish_(id, 'done');
   keepWatching_('often');
+  return { ok: true, count: n };
+}
+// A hand-sent group that Gmail refused goes back to waiting. `like` is any one address in it: marksent_ stamps a group with one time.
+// Nothing is scheduled by this; the campaign waits until it is sent on purpose.
+function notsent_(id, like) {
+  var rows = read_('Sends'), n = 0, at = '';
+  like = like.toLowerCase();
+  rows.forEach(function (r) { if (r.campaign === id && r.email === like && r.status === 'sent' && !r.mark) at = r.at; });
+  if (!at) return { error: 'No hand-sent record for that address.' };
+  rows.forEach(function (r) { if (r.campaign === id && r.status === 'sent' && !r.mark && String(r.at) === String(at)) { r.status = 'queued'; r.at = ''; n++; } });
+  write_('Sends', rows);
+  var campaigns = read_('Campaigns');
+  campaigns.forEach(function (c) { if (c.id === id) { c.status = 'approved'; c.when = ''; } });
+  write_('Campaigns', campaigns);
   return { ok: true, count: n };
 }
 // ---- scheduled sends ----
