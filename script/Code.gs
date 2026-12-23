@@ -63,7 +63,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel', 'watch', 'requeue'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel', 'watch', 'requeue', 'hand', 'marksent'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -104,6 +104,8 @@ function route_(name, query, body) {
     if (!now.pace) { stopWatching_(); return { ok: true, idle: true }; }
     keepWatching_(now.pace, true); watch_(); return { ok: true, cleared: clear_() };
   }
+  if (name === 'hand') return hand_(String(body.id || ''));
+  if (name === 'marksent') return marksent_(String(body.id || ''), body.emails || []);
   if (name === 'requeue') return requeue_(String(body.id || ''));
   if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
@@ -755,6 +757,28 @@ function requeue_(id) {
   back.forEach(function (r) { r.status = 'queued'; r.at = ''; r.mark = ''; });
   if (back.length) write_('Sends', rows);
   return { ok: true, count: back.length };
+}
+// Sending by hand from Gmail: the people still waiting and the message as it would go. Then what went is written down.
+function hand_(id) {
+  var campaigns = read_('Campaigns'), c = campaigns.filter(function (x) { return x.id === id; })[0];
+  if (!c || c.status === 'draft') return { error: 'That campaign is not ready.' };
+  try { unsubscribed_(); } catch (e) { console.log('Unsubscribe mail not looked at this time: ' + e); }
+  var no = stopped_(), barred = barred_(never_()), rows = read_('Sends');
+  var waiting = rows.filter(function (r) { return r.campaign === id && r.status === 'queued'; });
+  waiting.forEach(function (r) { if (no[r.email] || barred(r.email)) r.status = 'skipped'; });
+  write_('Sends', rows);
+  // Nothing is left for the timer to send while this is done by hand.
+  c.status = 'approved'; write_('Campaigns', campaigns); idle_(campaigns);
+  return { ok: true, subject: c.subject, html: message_html_(c.text, c.sig, '', c.html), emails: waiting.filter(function (r) { return r.status === 'queued'; }).map(function (r) { return r.email; }) };
+}
+function marksent_(id, emails) {
+  var went = {}, rows = read_('Sends'), now = new Date().toISOString(), n = 0;
+  emails.forEach(function (e) { went[String(e).toLowerCase()] = true; });
+  rows.forEach(function (r) { if (r.campaign === id && r.status === 'queued' && went[r.email]) { r.status = 'sent'; r.at = now; n++; } });
+  if (n) write_('Sends', rows);
+  if (!rows.some(function (r) { return r.campaign === id && r.status === 'queued'; })) finish_(id, 'done');
+  keepWatching_('often');
+  return { ok: true, count: n };
 }
 // ---- scheduled sends ----
 // A timer in your own Google account wakes every five minutes while anything is waiting, so no browser has to be open.

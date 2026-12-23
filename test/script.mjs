@@ -370,3 +370,12 @@ console.log("came-back test passed");
   assert.deepEqual(outgoing.slice(before).map((m) => m.bcc.split(",").length), Array(10).fill(50));
 }
 console.log("limit fallback test passed");
+{
+  const made = ask("draft", { subject: "By hand", text: "Hi", emails: ["one@q.org", "two@q.org"], approved: true, track: true });
+  const got = ask("hand", { id: made.id });
+  assert.deepEqual(got.emails, ["one@q.org", "two@q.org"]);
+  assert.match(got.html, /Unsubscribe/);
+  assert.equal(ask("marksent", { id: made.id, emails: got.emails }).count, 2);
+  assert.equal(ask("outbox").campaigns.find((c) => c.id === made.id).queued, 0);
+}
+console.log("by hand test passed");
