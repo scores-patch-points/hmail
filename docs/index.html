@@ -101,7 +101,7 @@ button.brand{border:0;background:none;padding:4px 8px 4px 0;font-size:18px;font-
 .stats button.card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;font:inherit}.stats button.card b{font-size:28px}
 .switch{display:flex;gap:10px;align-items:center;margin:8px 0}.switch input{width:auto;margin:0}
 .side .switch{margin:4px 0;font-size:13px;overflow-wrap:anywhere}.side .switch small{margin-left:auto}
-.gmail{display:grid;grid-template-columns:170px minmax(0,1fr);gap:16px;align-items:start}.gmail .side{position:sticky;top:12px}.mailsearch{width:100%;margin:0 0 10px;border-radius:999px;padding:11px 18px}.mails{padding:4px 0;overflow:hidden}
+#inbox{margin-top:22px}.gmail{display:grid;grid-template-columns:170px minmax(0,1fr);gap:16px;align-items:start}.gmail .side{position:sticky;top:12px}.mailsearch{width:100%;margin:0 0 10px;border-radius:999px;padding:11px 18px}.mails{padding:4px 0;overflow:hidden}
 .mail{display:grid;grid-template-columns:190px minmax(0,1fr) auto;gap:14px;width:100%;text-align:left;justify-content:stretch;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 16px;font-weight:400;background:#f7f7f5}.mail:hover{box-shadow:0 1px 6px rgba(0,0,0,.14);position:relative;background:#f7f7f5}.mail>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mail>b{font-weight:400}.mail small{color:var(--mute);font-size:14px}.mail time{font-size:12.5px;color:var(--mute)}
 .mail.unread{background:var(--card)}.mail.unread>b,.mail.unread>span>span,.mail.unread time{font-weight:700;color:var(--ink)}.older{margin:6px auto;display:flex}
 .mailbar{display:flex;gap:6px;align-items:center;margin:-6px -6px 10px;flex-wrap:wrap}.letters h2{font-weight:500;font-size:21px}.letter{border-top:1px solid var(--line);padding:10px 0}.letterhead{display:flex;gap:12px;align-items:center;width:100%;text-align:left;border:0;padding:4px 0;font-weight:400;justify-content:flex-start;background:none}.letterhead .from{display:flex;flex-direction:column;flex:1;min-width:0}.letterhead small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.letterhead time{font-size:12px;color:var(--mute)}.letterbody{display:block;width:100%;border:0;background:#fff;color-scheme:light;min-height:60px;margin:8px 0}.reply{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}.reply textarea{border:0;width:100%;resize:vertical}
@@ -181,7 +181,7 @@ const go = (to, more = {}) => { view = to; if (to === "contacts") { note = ""; f
 const address = () => view === "home" ? "" : "#" + view + (view === "message" || view === "person" ? "/" + encodeURIComponent(opened) : view === "contacts" && filter.list ? "/" + encodeURIComponent(filter.list) : "");
 function readAddress() {
   const [name, arg = ""] = location.hash.slice(1).split("/");
-  view = ["new", "inbox", "outbox", "contacts", "brand", "message", "person"].includes(name) ? name : "home";
+  view = ["new", "outbox", "contacts", "brand", "message", "person"].includes(name) ? name : "home";
   if (view === "message" || view === "person") opened = decodeURIComponent(arg);
   if (view === "contacts") filter.list = decodeURIComponent(arg);
 }
@@ -189,11 +189,11 @@ function readAddress() {
 function topbar() {
   const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
   const link = (to, name, label) => el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
-  const tab = (to, name, label) => isScript() ? (["home", "inbox", "new", "outbox", "contacts"].includes(to) ? link(to, name, label) : "") : to === "inbox" ? "" : link(to, name, label);
+  const tab = (to, name, label) => isScript() ? (["home", "new", "outbox", "contacts"].includes(to) ? link(to, name, label) : "") : to === "inbox" ? "" : link(to, name, label);
   return el("nav", { class: "top", "aria-label": "Main" }, el("button", { type: "button", class: "brand", "aria-label": "hmail home", onclick: () => go("home") }, wordmark()),
-    tab("home", "house", "Home"), tab("inbox", "envelope-simple", "Inbox"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
+    tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); localStorage.removeItem("accounts"); letter.rooms.clear(); letter.held = null; Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); localStorage.removeItem("accounts"); letter.rooms.clear(); letter.held = null; Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.next = 0; mailbox.more = false; mailbox.words = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -237,18 +237,20 @@ const Pharos = (() => {
   }
   // The backward fold: whatever was said last about a thing is what is true of it.
   async function fold(log, key) {
-    const rows = new Map(), people = new Map(), letters = new Map(); let meta = null, inbox = null, accounts = null, records = 0;
+    const rows = new Map(), people = new Map(), letters = new Map(), mail = new Map(); let meta = null, inbox = null, accounts = null, records = 0;
     for await (const r of backward(log, key)) {
       records++;
       meta = meta || r.meta || null;
       inbox = inbox || r.inbox || null;
+      for (const [id, t] of Object.entries(r.mail || {})) if (!mail.has(id)) mail.set(id, t);
       accounts = accounts || r.accounts || null;
       for (const [id, letter] of Object.entries(r.letters || {})) if (!letters.has(id)) letters.set(id, letter);
       for (const [who, row] of Object.entries(r.rows || {})) if (!rows.has(who)) rows.set(who, row);
       for (const [who, page] of Object.entries(r.people || {})) if (!people.has(who)) people.set(who, page);
     }
     for (const [who, row] of rows) if (!row) rows.delete(who);
-    return { meta, rows, people, inbox, accounts, letters, records };
+    for (const [id, t] of mail) if (!t) mail.delete(id);
+    return { meta, rows, people, inbox, accounts, letters, mail, records };
   }
   return { keyFrom, append, backward, fold };
 })();
@@ -288,18 +290,18 @@ const Kept = (() => {
   async function open(name, secret) {
     log = new Uint8Array(); records = 0; key = await Pharos.keyFrom(secret);
     try { log = (await at("readonly", (s) => s.get(name))) || log; const out = await Pharos.fold(log, key); records = out.records; return out; }
-    catch { log = new Uint8Array(); return { meta: null, rows: new Map(), people: new Map(), inbox: null, letters: new Map(), records: 0 }; }
+    catch { log = new Uint8Array(); return { meta: null, rows: new Map(), people: new Map(), inbox: null, letters: new Map(), mail: new Map(), records: 0 }; }
   }
   // One write at a time; after many small records the log is rewritten as one.
   const add = (name, value) => (turn = turn.then(async () => {
     if (!key) return;
     log = await Pharos.append(log, key, value); records++;
-    if (records > 80) { const all = await Pharos.fold(log, key); log = await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), people: Object.fromEntries(all.people), inbox: all.inbox, letters: Object.fromEntries([...all.letters].slice(0, 40)) }); records = 1; }
+    if (records > 80) { const all = await Pharos.fold(log, key); log = await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), people: Object.fromEntries(all.people), inbox: all.inbox, mail: Object.fromEntries(all.mail), letters: Object.fromEntries([...all.letters].slice(0, 40)) }); records = 1; }
     await at("readwrite", (s) => s.put(log, name));
   }).catch(() => {}));
   // The backup is the same log, made fresh from what is true now, without message bodies.
   const b64 = (bytes) => { let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
-  const snapshot = async (accounts) => { await turn; if (!key || !log.length) return ""; const all = await Pharos.fold(log, key); return b64(await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), inbox: all.inbox, accounts })); };
+  const snapshot = async (accounts) => { await turn; if (!key || !log.length) return ""; const all = await Pharos.fold(log, key); return b64(await Pharos.append(new Uint8Array(), key, { meta: all.meta, rows: Object.fromEntries(all.rows), inbox: all.inbox, mail: Object.fromEntries([...all.mail].slice(0, 500)), accounts })); };
   // Another device's copy is taken in only where this one holds nothing.
   const restore = async (name, sealed) => {
     const bytes = Uint8Array.from(atob(sealed), (c) => c.charCodeAt(0)), all = await Pharos.fold(bytes, key);
@@ -796,13 +798,12 @@ function sellerDomains() {
     el("div", { class: "row" }, button("check", "Save", () => setSources({ never: never.value.toLowerCase().split(/[\s,]+/).map((x) => x.replace(/^.*@/, "")).filter((x) => x.includes(".")) }))));
 }
 function paint() {
-  if (!["contacts", "person", "inbox", "new", "outbox"].includes(view)) view = "home";
+  if (!["contacts", "person", "new", "outbox"].includes(view)) view = "home";
   sender = store.s.sender;
   if (location.hash !== address()) history.pushState(null, "", address() || location.pathname);
   app.classList.toggle("wide", view === "contacts");
   if (view === "person") return person();
   if (view === "contacts") return contacts(seen(), store.s);
-  if (view === "inbox") return inboxView();
   if (view === "new") return writeView();
   if (view === "outbox") return sentView();
   scriptHome(seen());
@@ -821,6 +822,7 @@ async function recall() {
   for (const [who, page] of kept.people) people.set(who, page);
   for (const [id, letter] of kept.letters) mailbox.read.set(id, letter);
   if (kept.inbox) Object.assign(mailbox, kept.inbox, { at: 0 });
+  if (kept.mail?.size) mailbox.threads = [...kept.mail.values()].sort((a, b) => b.at.localeCompare(a.at));
   if (kept.meta) store = { server, s: kept.meta.s, d: { ...kept.meta.d, contacts: [...kept.rows.values()] } };
 }
 async function refresh() {
@@ -983,29 +985,46 @@ async function sentView() {
 }
 
 // ---- the inbox ----
-const mailbox = { threads: null, open: "", all: true, words: "", read: new Map(), drafts: new Map(), loading: false, at: 0, error: "", more: false, next: 0, scroll: 0 };
+const mailbox = { threads: null, open: "", all: true, words: "", read: new Map(), drafts: new Map(), loading: false, at: 0, error: "", more: false, next: 0, scroll: 0, show: 100 };
 const marketer = (email) => { const c = store && seen().contacts.find((x) => x.email.toLowerCase() === email); const d = email.split("@")[1] || ""; return c ? c.type === "Marketing" : SELLERS.test(d) || ROBOT.test(email); };
 const owed = (t) => t.waiting && !t.auto && !marketer(t.email);
 const nameOf = (who) => who.replace(/<[^>]*>/g, "").replace(/"/g, "").trim() || who.replace(/[<>]/g, "");
 const when = (at) => { const d = new Date(at), now = new Date(); return d.toDateString() === now.toDateString() ? d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear() ? { month: "short", day: "numeric" } : { year: "2-digit", month: "numeric", day: "numeric" }); };
-const keepInbox = () => Kept.add(server, { inbox: { threads: (mailbox.threads || []).slice(0, 60), more: mailbox.more, next: mailbox.next } });
-// A screenful at a time: the newest first, older ones as you reach the bottom.
-async function readInbox(older) {
-  if (mailbox.loading || (older && !mailbox.more)) return;
+const keepInbox = (changed = []) => Kept.add(server, { inbox: { more: mailbox.more, next: mailbox.next }, mail: Object.fromEntries(changed) });
+async function readPage(from) {
+  const r = await api("inbox?from=" + from).catch(() => ({ error: "Could not reach your script." }));
+  mailbox.error = r.error || "";
+  if (!r.threads) return null;
+  const all = new Map((mailbox.threads || []).map((t) => [t.id, t]));
+  for (const t of r.threads) all.set(t.id, t);
+  mailbox.threads = [...all.values()].sort((a, b) => b.at.localeCompare(a.at));
+  return r;
+}
+function redraw() {
+  if (view !== "home" || !store) return;
+  if (!typing()) drawInbox();
+}
+async function readInbox() {
+  if (mailbox.loading) return;
   mailbox.loading = true;
-  const r = await api("inbox?from=" + (older ? mailbox.next : 0)).catch(() => ({ error: "Could not reach your script." }));
-  Object.assign(mailbox, { loading: false, at: Date.now(), error: r.error || "" });
-  if (r.threads) {
-    // What was kept stays on screen; the newest page is laid over it.
-    const fresh = new Set(r.threads.map((t) => t.id)), had = mailbox.threads || [];
-    const last = r.threads.at(-1)?.at || "";
-    mailbox.threads = older ? [...had, ...r.threads.filter((t) => !had.some((x) => x.id === t.id))] : [...r.threads, ...had.filter((t) => !fresh.has(t.id) && r.more && t.at < last)];
-    Object.assign(mailbox, { more: !!r.more, next: older ? r.next : Math.max(r.next, mailbox.threads.length) });
-    keepInbox();
+  const newest = await readPage(0);
+  mailbox.at = Date.now();
+  if (newest) {
+    keepInbox(newest.threads.map((t) => [t.id, t]));
+    if (!mailbox.next) Object.assign(mailbox, { next: newest.next, more: newest.more });
+    redraw();
+    readAhead().catch(() => {});
+    // Everything older, carrying on from where the last visit stopped.
+    while (mailbox.more && localStorage.getItem("token:" + server)) {
+      const r = await readPage(mailbox.next);
+      if (!r) break;
+      Object.assign(mailbox, { next: r.next, more: r.more });
+      keepInbox(r.threads.map((t) => [t.id, t]));
+      redraw();
+    }
   }
-  if (view === "inbox" && !typing()) inboxView();
-  else if (view === "home" && store) paint();
-  if (!older) readAhead();
+  mailbox.loading = false;
+  redraw();
 }
 // The first conversations are fetched before they are clicked.
 async function readAhead() {
@@ -1026,12 +1045,12 @@ async function fetchThread(t, seenByMe) {
 async function openThread(id) {
   const t = mailbox.threads.find((x) => x.id === id), unread = t.unread;
   mailbox.open = id; t.unread = false;
-  inboxView(); scrollTo(0, 0);
+  drawInbox(); document.getElementById("inbox")?.scrollIntoView();
   if (current_(t) && !unread) return;
   const r = await fetchThread(t, true).catch(() => ({ error: "Could not reach your script." }));
   if (r.error && !mailbox.read.has(id)) mailbox.read.set(id, r);
-  keepInbox();
-  if (view === "inbox" && mailbox.open === id && !typing()) inboxView();
+  keepInbox([[id, t]]);
+  if (view === "home" && mailbox.open === id && !typing()) drawInbox();
 }
 // A message as it was written, in a frame where nothing can run.
 function letterFrame(html) {
@@ -1042,9 +1061,9 @@ function letterFrame(html) {
 }
 function conversation(t) {
   const d = mailbox.read.get(t.id);
-  const back = () => { mailbox.open = ""; inboxView(); scrollTo(0, mailbox.scroll); };
+  const back = () => { mailbox.open = ""; drawInbox(); scrollTo(0, mailbox.scroll); };
   const bar = el("div", { class: "mailbar" }, button("arrow-left", "Back", back, "plain"),
-    button("archive", "Archive", async () => { const r = await api("archive", { id: t.id }); if (r.error) return alert(r.error); mailbox.threads = mailbox.threads.filter((x) => x.id !== t.id); keepInbox(); back(); }, "plain"),
+    button("archive", "Archive", async () => { const r = await api("archive", { id: t.id }); if (r.error) return alert(r.error); mailbox.threads = mailbox.threads.filter((x) => x.id !== t.id); keepInbox([[t.id, null]]); back(); }, "plain"),
     el("span", { class: "spacer" }), el("button", { type: "button", class: "plain", onclick: () => go("person", { id: t.email }) }, "All mail with " + t.email));
   if (!d || d.error) return el("div", { class: "card letters" }, bar, el("h2", {}, t.subject), el("p", { class: "mute" }, d?.error || "Opening…"));
   const box = el("textarea", { rows: "5", placeholder: "Reply", "aria-label": "Your reply" });
@@ -1057,8 +1076,8 @@ function conversation(t) {
     send.disabled = true; said.textContent = "Sending…";
     const r = await api("reply", { id: t.id, text: box.value, all: all.checked }).catch(() => ({ error: "No answer came back. Look in Sent before sending again." }));
     if (r.error) { send.disabled = false; said.textContent = r.error; return; }
-    mailbox.drafts.delete(t.id); t.waiting = false; keepInbox(); box.blur(); said.textContent = "Sent.";
-    await fetchThread(t, true); inboxView();
+    mailbox.drafts.delete(t.id); t.waiting = false; keepInbox([[t.id, t]]); box.blur(); said.textContent = "Sent.";
+    await fetchThread(t, true); drawInbox();
   }, "primary");
   const message = (m, i) => {
     const who = m.out ? "me" : nameOf(m.from), latest = i === d.messages.length - 1;
@@ -1076,36 +1095,38 @@ function mailRows() {
   const words = mailbox.words.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = (mailbox.threads || []).filter((t) => (mailbox.all || owed(t)) && words.every((w) => (t.who + " " + t.subject + " " + t.snippet).toLowerCase().includes(w)));
   if (!mailbox.threads) return [el("p", { class: "mute empty" }, "Reading your inbox…")];
-  return [...(shown.length ? shown.map((t) => el("button", { type: "button", class: "mail" + (t.unread ? " unread" : ""), onclick: () => { mailbox.scroll = scrollY; openThread(t.id); } },
+  return [...(shown.length ? shown.slice(0, mailbox.show).map((t) => el("button", { type: "button", class: "mail" + (t.unread ? " unread" : ""), onclick: () => { mailbox.scroll = scrollY; openThread(t.id); } },
     el("b", {}, nameOf(t.who) + (t.count > 1 ? " (" + t.count + ")" : "")), el("span", {}, el("span", {}, t.subject), el("small", {}, " - " + t.snippet)), el("time", {}, when(t.at)))) : [el("p", { class: "mute empty" }, mailbox.all ? "Nothing here." : "Nothing is waiting on you.")]),
-    mailbox.more ? el("button", { type: "button", class: "plain older", onclick: () => readInbox(true) }, mailbox.loading ? "Loading…" : "Show older") : ""];
+    shown.length > mailbox.show ? el("button", { type: "button", class: "plain older", onclick: () => { mailbox.show += 200; drawInbox(); } }, "Show more") : "",
+    mailbox.loading && mailbox.more ? el("p", { class: "mute empty" }, "Loading older mail… " + mailbox.threads.length + " so far") : ""];
 }
-function inboxView() {
+function inboxParts() {
   if (Date.now() - mailbox.at > 6e4) readInbox();
   const current = (mailbox.threads || []).find((t) => t.id === mailbox.open);
-  const folder = (all, name, label, n) => el("button", { type: "button", class: "item", "aria-pressed": String(mailbox.all === all && !current), onclick: () => { mailbox.all = all; mailbox.open = ""; inboxView(); } }, el("span", {}, icon(name), " " + label), el("small", {}, n));
+  const folder = (all, name, label, n) => el("button", { type: "button", class: "item", "aria-pressed": String(mailbox.all === all && !current), onclick: () => { mailbox.all = all; mailbox.open = ""; mailbox.show = 100; drawInbox(); } }, el("span", {}, icon(name), " " + label), el("small", {}, n));
   const unread = (mailbox.threads || []).filter((t) => t.unread).length, waiting = (mailbox.threads || []).filter(owed).length;
   const list = el("div", { class: "card mails" }, ...mailRows());
   const search = el("input", { type: "search", class: "mailsearch", placeholder: "Search mail", "aria-label": "Search mail" });
   search.value = mailbox.words;
   search.addEventListener("input", () => { mailbox.words = search.value; mailbox.open = ""; list.replaceChildren(...mailRows()); });
-  page([], mailbox.error ? el("div", { class: "card note", role: "status" }, mailbox.error) : "",
+  return [mailbox.error ? el("div", { class: "card note", role: "status" }, mailbox.error) : "",
     el("div", { class: "gmail" },
       el("nav", { class: "side", "aria-label": "Folders" }, folder(true, "tray", "Inbox", unread ? String(unread) : ""), folder(false, "clock", "Waiting on you", waiting ? String(waiting) : ""),
-        button("arrows-clockwise", "Refresh", () => { mailbox.at = 0; inboxView(); }, "plain")),
-      el("div", {}, search, current ? conversation(current) : list)));
+        button("arrows-clockwise", "Refresh", () => { mailbox.at = 0; drawInbox(); }, "plain")),
+      el("div", {}, search, current ? conversation(current) : list))];
 }
-// Older mail arrives as you near the bottom of the list.
-window.addEventListener("scroll", () => { if (view === "inbox" && !mailbox.open && mailbox.all && innerHeight + scrollY > document.body.scrollHeight - 200) readInbox(true); });
+function drawInbox() { document.getElementById("inbox")?.replaceChildren(...inboxParts()); }
+// More of the list is shown as you near the bottom of it.
+window.addEventListener("scroll", () => { if (view === "home" && !mailbox.open && (mailbox.threads?.length || 0) > mailbox.show && innerHeight + scrollY > document.body.scrollHeight - 200) { mailbox.show += 100; drawInbox(); } });
 function scriptHome(d) {
   const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
   const inList = (l) => d.contacts.filter((c) => (c.lists || "").split("\n").includes(l)).length;
   page([], el("header", {}, el("h1", {}, icon("house"), "Home")), el("div", { class: "stats" },
     tile("users", "People", d.contacts.length, {}),
     tile("buildings", "Clients", inList("Clients"), { list: "Clients" }),
-    el("button", { type: "button", class: "card tile", onclick: () => { mailbox.all = false; mailbox.open = ""; go("inbox"); } }, el("span", {}, icon("clock"), " Waiting on you"), el("b", {}, mailbox.threads ? mailbox.threads.filter(owed).length : d.contacts.filter((c) => c.waiting).length)),
+    el("button", { type: "button", class: "card tile", onclick: () => { mailbox.all = false; mailbox.open = ""; drawInbox(); document.getElementById("inbox")?.scrollIntoView({ behavior: "smooth" }); } }, el("span", {}, icon("clock"), " Waiting on you"), el("b", {}, mailbox.threads ? mailbox.threads.filter(owed).length : d.contacts.filter((c) => c.waiting).length)),
     tile("megaphone", "Marketing to you", inList("Marketing"), { list: "Marketing" }),
-    tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })));
+    tile("warning", "Bouncy", inList("Bouncy"), { list: "Bouncy" })), el("section", { id: "inbox" }, ...inboxParts()));
 }
 async function load() {
   clearTimeout(timer);
