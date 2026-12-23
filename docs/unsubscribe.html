@@ -10,23 +10,38 @@
 body{font:16px/1.5 system-ui,sans-serif;text-align:center;padding:15vh 16px;margin:0;color:#222;background:#f4f3f7}
 button{font:inherit;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border:0;border-radius:8px;cursor:pointer}
 button:disabled{opacity:.6}
+.big{display:inline-block;font-size:18px;font-weight:600;padding:.9em 2em;background:#7c2cf0;color:#fff;border-radius:10px;text-decoration:none}
+.big[hidden]{display:none}
 </style>
 </head>
 <body>
 <h2 id="head">Stop these emails?</h2>
 <p id="said" role="status"></p>
 <button id="yes" type="button">Yes, unsubscribe me</button>
+<p><a id="back" class="big" hidden>Resubscribe</a></p>
+<p id="how" hidden></p>
 <script>
 // The sender's script is asked without any Google sign-in: a browser signed into several accounts cannot open it directly.
 const q = new URLSearchParams(location.search), s = q.get("s") || "", u = q.get("u") || "";
 const head = document.getElementById("head"), said = document.getElementById("said"), yes = document.getElementById("yes");
 const byReply = 'Reply to the email with the subject "unsubscribe" instead.';
+const back = document.getElementById("back"), how = document.getElementById("how");
+const ask = (more) => fetch("https://script.google.com/macros/s/" + s + "/exec?u=" + u + more + "&json=1", { credentials: "omit" }).then((x) => x.json()).catch(() => null);
+// Coming back takes an email from the person themselves, so nobody else can put them back.
+function gone(to) {
+  head.textContent = "You are unsubscribed"; said.textContent = "You will not get these emails again."; yes.hidden = true;
+  if (!to) return;
+  back.href = "mailto:" + encodeURIComponent(to) + "?subject=resubscribe&body=" + encodeURIComponent("Please send me these emails again.");
+  back.hidden = false; how.hidden = false;
+  how.textContent = "Changed your mind? Press Resubscribe and send the email that opens. No email app? Write to " + to + ' with the subject "resubscribe". You are only added back once that email arrives.';
+}
 if (!/^AK[\w-]+$/.test(s) || !/^m[0-9a-f]{32}$/.test(u)) { head.textContent = "That link is not complete"; said.textContent = byReply; yes.hidden = true; }
+else ask("").then((r) => { if (r && r.ok && r.off) gone(r.to); });
 // Opening the page changes nothing, because mail scanners follow links by themselves. Only the button does.
 yes.addEventListener("click", async () => {
   yes.disabled = true; said.textContent = "One moment…";
-  const r = await fetch("https://script.google.com/macros/s/" + s + "/exec?u=" + u + "&yes=1&json=1", { credentials: "omit" }).then((x) => x.json()).catch(() => null);
-  if (r && r.ok) { head.textContent = "You are unsubscribed"; said.textContent = "You will not get these emails again."; yes.hidden = true; return; }
+  const r = await ask("&yes=1");
+  if (r && r.ok) return gone(r.to);
   yes.disabled = false; said.textContent = "That did not work. Try again, or r" + byReply.slice(1);
 });
 </script>

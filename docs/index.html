@@ -708,7 +708,8 @@ function contacts(d, s) {
     el("div", { class: "row" }, token, place, button("plugs-connected", "Connect", () => pull({ token: token.value, location: place.value })))]));
   const block = el("textarea", { rows: "3", placeholder: "Jane Doe\nsomeone@example.com\n@example.org" });
   page([["Contacts"]],
-    el("header", {}, el("h1", {}, icon("address-book"), "Contacts"), button("user-plus", "Add people", () => { adding.hidden = !adding.hidden; })),
+    el("header", {}, el("h1", {}, icon("address-book"), "Contacts"), button("user-plus", "Add people", () => { adding.hidden = !adding.hidden; }),
+      button("prohibit", "Do not email (" + new Set([...s.blocked, ...(s.never || [])]).size + ")", () => { const n = document.getElementById("never"); n.open = true; n.scrollIntoView({ behavior: "smooth", block: "start" }); }, "plain")),
     note ? el("div", { class: "card note", role: "status" }, note) : "",
     adding,
     el("div", { class: "split" }, side, el("div", {}, main,
@@ -717,9 +718,11 @@ function contacts(d, s) {
       el("div", { class: "row sync" }, el("span", { class: "mute" }, d.historyError ? "Mail history: " + d.historyError : d.history ? "Mail history read " + new Date(d.history.at).toLocaleString() + (d.history.more ? ", still working back through it." : ".") : "Mail history is read when you open the app, and sorts people for you."),
         button("clock-counter-clockwise", "Read now", async () => { const r = await api("history", { now: true }); say(r.ok ? (r.more ? "Read a portion. More to go." : "Mail history is up to date.") : r.error); }, "plain")),
       isScript() ? sellerDomains() : "",
-      el("details", { class: "quiet" }, el("summary", {}, icon("prohibit"), " Do not email (" + new Set([...s.blocked, ...(s.never || [])]).size + ")"),
+      el("details", { class: "quiet", id: "never" }, el("summary", {}, icon("prohibit"), " Do not email (" + new Set([...s.blocked, ...(s.never || [])]).size + ")"),
         ...(s.never || []).map((e) => el("div", { class: "row" }, el("span", {}, e), el("span", { class: "spacer" }), button("x", "Remove", async () => { await api("block", { emails: e, remove: true }); load(); }, "plain"))),
-        ...s.blocked.filter((e) => !(s.never || []).includes(e)).slice(0, 200).map((e) => el("div", { class: "row" }, el("span", {}, e), el("small", { class: "mute" }, "unsubscribed"), el("span", { class: "spacer" }), button("arrow-counter-clockwise", "Allow again", async () => { await api("allow", { emails: e }); load(); }, "plain"))),
+        ...s.blocked.filter((e) => !(s.never || []).includes(e)).slice(0, 200).map((e) => el("div", { class: "row" }, el("span", {}, e), el("small", { class: "mute" }, "unsubscribed"))),
+        s.blocked.length ? el("div", {}, el("p", { class: "mute" }, "An unsubscribed person comes back only by sending you an email with the subject \"resubscribe\". Their unsubscribe page has a button that writes it."),
+          button("arrows-clockwise", "Check for resubscribe emails", async () => { await api("recheck", {}); load(); }, "primary")) : "",
         el("p", { class: "mute" }, "One per line: an address, a name, or @a-domain. Nobody who matches is added, put on a list or written to. People who unsubscribe show up here too."), block,
         el("div", { class: "row" }, button("plus", "Add", async () => { await api("block", { emails: block.value }); load(); }), el("span", { class: "spacer" }),
           s.sheet ? el("a", { class: "btn", href: s.sheet, target: "_blank", rel: "noreferrer" }, icon("table"), "Open sheet") : null)))));
@@ -1146,8 +1149,8 @@ function writeView() {
     hold.disabled = false;
     if (first.error) {
       if (letter.test.trim() && /Nobody on that list/.test(first.error)) {
-        say(letter.test.trim() + " has unsubscribed.");
-        const back = button("arrow-counter-clockwise", "Allow this test address again", async () => { await callAt(using[0], "allow", { emails: letter.test }); back.remove(); say("Allowed again. Press Email me the preview."); }, "plain");
+        const back = button("arrows-clockwise", "I sent the resubscribe email, check now", async () => { await callAt(using[0], "recheck", {}); back.remove(); say("Checked. Press Email me the preview again."); }, "primary");
+        say(letter.test.trim() + ' has unsubscribed. To test with it again, send an email from it to ' + (letter.rooms.get(using[0].server)?.email || "your Gmail") + ' with the subject "resubscribe".');
         return hold.after(back);
       }
       return say(first.error);

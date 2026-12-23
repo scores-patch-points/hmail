@@ -62,7 +62,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'allow', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'recheck', 'name', 'settings', 'sheet', 'draft', 'send', 'keep', 'profile', 'schedule', 'cancel'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -98,7 +98,7 @@ function route_(name, query, body) {
   if (name === 'import') return import_(String(body.text || ''), String(body.source || '').slice(0, 160));
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
   if (name === 'block') return block_(String(body.emails || ''), !!body.remove);
-  if (name === 'allow') return allow_(String(body.emails || ''));
+  if (name === 'recheck') { unsubscribed_(); return { ok: true }; }
   if (name === 'settings') return settings_(body);
   if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
   if (name === 'logout' || name === 'allowance') return { ok: true };
@@ -526,41 +526,61 @@ function footerHtml_(mark) { return '<div style="margin-top:24px;font-size:12px;
 // The link opens a page on the website, which asks first because mail scanners follow links by themselves.
 // Only its button takes anyone off. Older links come straight here and are asked the same way.
 function leave_(mark, yes, json) {
-  if (json) return out_({ ok: /^m[0-9a-f]{32}$/.test(mark) && !!remove_(mark) });
+  if (json) return out_(answer_(mark, yes));
   var page = function (words) { return HtmlService.createHtmlOutput('<body style="font:16px system-ui;text-align:center;padding:4em 1em">' + words + '</body>').setTitle('Unsubscribe'); };
   if (!/^m[0-9a-f]{32}$/.test(mark)) return page('<p>That link is not complete. Reply to the email with the subject "unsubscribe" instead.</p>');
   if (!yes) return page('<h2>Stop these emails?</h2><a href="' + leaveLink_(mark) + '&yes=1" target="_top" style="display:inline-block;padding:.8em 1.6em;background:#7c2cf0;color:#fff;border-radius:8px;text-decoration:none">Yes, unsubscribe me</a>');
   var done = remove_(mark);
   return page(done ? '<h2>You are unsubscribed.</h2><p>You will not be sent these emails again.</p>' : '<p>We could not find that. Reply to the email with the subject "unsubscribe" instead.</p>');
 }
+// What the website's page needs: whether this person is off the list, and the address to write to in order to come back.
+function answer_(mark, yes) {
+  if (!/^m[0-9a-f]{32}$/.test(mark)) return { ok: false };
+  if (yes) return remove_(mark) ? { ok: true, off: true, to: me_() } : { ok: false };
+  var row = read_('Sends').filter(function (r) { return r.mark === mark; })[0];
+  if (!row) return { ok: false };
+  var off = read_('Contacts').some(function (c) { return c.blocked && c.email.toLowerCase() === row.email.toLowerCase(); });
+  return { ok: true, off: off, to: me_() };
+}
 function remove_(mark) {
   return locked_(function () {
     var row = read_('Sends').filter(function (r) { return r.mark === mark; })[0];
-    if (row) merge_([{ email: row.email, blocked: 'yes' }]);
+    if (row) { merge_([{ email: row.email, blocked: 'yes' }]); var when = {}; when[row.email.toLowerCase()] = Date.now(); left_(when); }
     return !!row;
   });
 }
-// Puts someone back. Only you can, and an older "unsubscribe" email from them no longer counts.
-function allow_(emails) {
-  var list = String(emails).toLowerCase().split(/[\s,;]+/).filter(Boolean), people = read_('Contacts'), p = PropertiesService.getScriptProperties();
-  var since = JSON.parse(p.getProperty('ALLOWED') || '{}'), now = Date.now(), n = 0;
-  people.forEach(function (c) { var e = c.email.toLowerCase(); if (list.indexOf(e) >= 0 && c.blocked) { c.blocked = ''; since[e] = now; n++; } });
+// Someone who left comes back only by writing to you themselves, with "resubscribe" as the subject, after they left.
+function left_(times) {
+  var p = PropertiesService.getScriptProperties(), off = JSON.parse(p.getProperty('OFF') || '{}');
+  Object.keys(times).forEach(function (e) { off[e] = Math.max(off[e] || 0, times[e]); });
+  p.setProperty('OFF', JSON.stringify(off));
+}
+function resubscribed_() {
+  var threads = GmailApp.search('in:anywhere subject:resubscribe to:me', 0, 100), me = me_();
+  var off = JSON.parse(PropertiesService.getScriptProperties().getProperty('OFF') || '{}'), asked = {};
+  (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages) {
+    messages.forEach(function (m) {
+      var from = addresses_(m.getFrom())[0];
+      if (from && from !== me && /^\s*resubscribe\b/i.test(m.getSubject()) && m.getDate().getTime() > (off[from] || 0)) asked[from] = Math.max(asked[from] || 0, m.getDate().getTime());
+    });
+  });
+  if (!Object.keys(asked).length) return;
+  var people = read_('Contacts'), p = PropertiesService.getScriptProperties(), since = JSON.parse(p.getProperty('ALLOWED') || '{}'), n = 0;
+  people.forEach(function (c) { var e = c.email.toLowerCase(); if (asked[e] && c.blocked) { c.blocked = ''; since[e] = asked[e]; n++; } });
   if (n) { write_('Contacts', people); p.setProperty('ALLOWED', JSON.stringify(since)); }
-  var never = never_(), left = never.filter(function (x) { return list.indexOf(x) < 0; });
-  if (left.length < never.length) { p.setProperty('NEVER', JSON.stringify(left)); keepSettings_(profile_(), saved_()); n += never.length - left.length; }
-  return { ok: true, allowed: n };
 }
 // Anyone who has written "unsubscribe" as a subject is not written to again.
 function unsubscribed_() {
-  var threads = GmailApp.search('subject:unsubscribe to:me', 0, 100), me = me_(), found = [];
+  var threads = GmailApp.search('subject:unsubscribe to:me', 0, 100), me = me_(), found = [], when = {};
   var since = JSON.parse(PropertiesService.getScriptProperties().getProperty('ALLOWED') || '{}');
   (threads.length ? GmailApp.getMessagesForThreads(threads) : []).forEach(function (messages) {
     messages.forEach(function (m) {
       var from = addresses_(m.getFrom())[0];
-      if (from && from !== me && /^\s*unsubscribe\b/i.test(m.getSubject()) && !(since[from] && m.getDate().getTime() < since[from])) found.push({ email: from, blocked: 'yes' });
+      if (from && from !== me && /^\s*unsubscribe\b/i.test(m.getSubject()) && !(since[from] && m.getDate().getTime() < since[from])) { found.push({ email: from, blocked: 'yes' }); when[from] = Math.max(when[from] || 0, m.getDate().getTime()); }
     });
   });
-  if (found.length) merge_(found);
+  if (found.length) { merge_(found); left_(when); }
+  resubscribed_();
 }
 function stopped_() {
   var out = {}, barred = barred_(never_());
