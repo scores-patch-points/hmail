@@ -107,4 +107,17 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   const now = Date.parse("2026-12-22T00:00:00Z");
   assert(activation({ talks: 3, heard: "2026-12-01T00:00:00Z" }, now) > activation({ talks: 30, heard: "2023-01-01T00:00:00Z" }, now));
 }
+// Everyone is a client unless they are selling to you; a source can be switched off.
+{
+  const page = fs.readFileSync(here("docs/index.html"), "utf8"), from = page.indexOf("const FREE = ");
+  const classify = new Function(page.slice(from, page.indexOf("// ---- end of who is who ----", from)) + "return classify;")();
+  const now = Date.parse("2026-12-22T00:00:00Z"), row = (email, more) => ({ email, lists: "All", talks: 0, heard: "", type: "", ...more });
+  const rows = [row("a@x.gov", { talks: 2, heard: "2026-10-01" }), row("b@gmail.com"), row("deals@shop.example"), row("c@news.example", { bulk: true }), row("d@news.example", { bulk: true, talks: 1 }), row("e@amazon.com"), row("f@y.org", { type: "Service" })];
+  const of = (settings) => classify(rows, settings, now).map((c) => c.type + ":" + c.lists.split("\n").join(","));
+  assert.deepEqual(of({}), ["Client:Clients,Active clients", "Client:Clients", "Marketing:Marketing", "Marketing:Marketing", "Client:Clients", "Marketing:Marketing", "Service:"]);
+  for (const a of ["rewards@e.delta.com", "x@jetblue.com", "jo@nimbusairlines.com"]) assert.equal(classify([row(a, { talks: 3 })], {}, now)[0].type, "Marketing", a);
+  assert.deepEqual(of({ off: ["personal"], never: ["x.gov"] }).slice(0, 2), ["Marketing:Marketing", ":"]);
+  assert.equal(ask("settings", { off: ["personal", "<x>"], never: ["a.com"] }).ok, true);
+  assert.deepEqual(ask("contacts").settings, { off: ["personal"], never: ["a.com"] });
+}
 console.log("script tests passed");

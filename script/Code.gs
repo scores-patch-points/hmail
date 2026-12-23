@@ -48,7 +48,7 @@ function doPost(e) {
   try {
     var query = {};
     (path.split('?')[1] || '').split('&').filter(String).forEach(function (kv) { var i = kv.indexOf('='); query[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });
-    var writes = ['history', 'google', 'import', 'list', 'block', 'name'].indexOf(name) >= 0;
+    var writes = ['history', 'google', 'import', 'list', 'block', 'name', 'settings'].indexOf(name) >= 0;
     var run = function () { return route_(name, query, ask.body || {}); };
     return out_(writes ? locked_(run) : run());
   } catch (err) { return out_({ status: 500, error: String(err.message || err) }); }
@@ -66,6 +66,7 @@ function route_(name, query, body) {
   if (name === 'import') return import_(String(body.text || ''));
   if (name === 'list') return list_(String(body.name || '').trim(), body.emails || [], !!body.remove);
   if (name === 'block') return block_(String(body.emails || ''));
+  if (name === 'settings') return settings_(body);
   if (name === 'name') return name_(String(body.email || ''), String(body.name || '').trim());
   if (name === 'logout' || name === 'allowance') return { ok: true };
   return { status: 404, error: 'Not available in the Google Script version yet.' };
@@ -118,6 +119,7 @@ function note_(traces, threads, thread, message, me) {
   }
   var auto = message.getHeader('Auto-Submitted');
   if (auto && !/^no/i.test(auto)) return newer_(traces, from, 'auto', at);
+  if (message.getHeader('List-Unsubscribe')) newer_(traces, from, 'bulk', at);
   newer_(traces, from, 'reply', at);
   latest_(threads, thread, from, 'theirs', at);
 }
@@ -131,6 +133,7 @@ function latest_(threads, thread, email, side, at) {
 function sync_(budget) {
   var p = PropertiesService.getScriptProperties(), started = Date.now(), me = me_();
   var mark = JSON.parse(p.getProperty('SYNC') || '{"offset":0,"done":false,"since":0,"began":0}');
+  if (mark.v !== 2) mark = { offset: 0, done: false, since: 0, began: 0, v: 2 };
   var traces = {}, threads = {}, more = false, read = 0;
   read_('Traces').forEach(function (r) { traces[r.email + ' ' + r.kind] = r; });
   read_('Threads').forEach(function (r) { threads[r.thread + ' ' + r.email] = r; });
@@ -146,7 +149,7 @@ function sync_(budget) {
         messages.forEach(function (m) { if (!m.isDraft()) { note_(traces, threads, id, m, me); read++; } });
       });
       offset += found.length;
-      if (found.length < 50) { mark = { offset: 0, done: true, since: mark.began, began: 0 }; break; }
+      if (found.length < 50) { mark = { offset: 0, done: true, since: mark.began, began: 0, v: 2 }; break; }
       if (Date.now() - started > budget) { mark.offset = offset; more = true; break; }
     }
   } catch (err) {
@@ -215,10 +218,10 @@ function contacts_() {
   var found = judge(values_(traces), people.map(function (c) { return c.email; }), Date.now());
   return {
     history: p.getProperty('SYNC_AT') ? { at: p.getProperty('SYNC_AT'), more: !!p.getProperty('SYNC_MORE') } : null,
-    historyError: p.getProperty('SYNC_ERROR'), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
+    historyError: p.getProperty('SYNC_ERROR'), settings: JSON.parse(p.getProperty('SETTINGS') || '{}'), linked: false, synced: null, google: p.getProperty('GOOGLE_AT'), googleError: null,
     contacts: people.map(function (c) {
       var h = found.get(c.email), m = measured[c.email.toLowerCase()] || { talks: 0, heard: '', waiting: false };
-      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting };
+      return { email: c.email, name: c.name, type: c.type, blocked: !!c.blocked, lists: lists_(c).join('\n'), health: h.state, why: h.why, talks: m.talks, heard: m.heard, waiting: m.waiting, bulk: !!traces[c.email.toLowerCase() + ' bulk'] };
     })
   };
 }
@@ -335,5 +338,11 @@ function block_(text) {
 function name_(email, name) {
   if (!name || !/@/.test(email)) return { error: 'Give a name.' };
   merge_([{ email: email, name: name.slice(0, 120) }]);
+  return { ok: true };
+}
+/** Which sources count as clients, and which domains never do. */
+function settings_(body) {
+  var words = function (list) { return (Array.isArray(list) ? list : []).map(String).filter(function (x) { return /^[a-z0-9.-]{1,80}$/.test(x); }).slice(0, 500); };
+  PropertiesService.getScriptProperties().setProperty('SETTINGS', JSON.stringify({ off: words(body.off), never: words(body.never) }).slice(0, 9000));
   return { ok: true };
 }
