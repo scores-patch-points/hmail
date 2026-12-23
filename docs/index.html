@@ -94,7 +94,8 @@ nav.top small{color:var(--mute);font-size:12.5px;margin-right:10px}
 @media (max-width:760px){.split{grid-template-columns:1fr}.side{position:static;flex-direction:row;flex-wrap:wrap}.side h3{width:100%}.side .item{width:auto;gap:8px}.people td:nth-child(3),.people th:nth-child(3){display:none}}
 .name{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:0;color:inherit}.name:hover b{text-decoration:underline}
 .guess{font-style:italic;font-weight:500}
-.logo{width:1.35em;height:1.35em;vertical-align:-.3em;margin-right:.3em}
+.wordmark{white-space:nowrap}
+.wordmark .logo{width:.92em;height:.92em;vertical-align:-.08em;margin-right:.04em}
 .figures{gap:.8rem;flex-wrap:wrap;align-items:stretch}.figure{flex:1;min-width:9rem;display:flex;flex-direction:column;gap:.2rem;margin:0}.figure b{font-size:1.25rem}td.num{white-space:nowrap;font-size:.9em}
 .thread .msg{display:grid;grid-template-columns:4.5em 1fr auto;gap:.15rem .7rem;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid rgba(0,0,0,.08);border-radius:0;padding:.7rem 0;color:inherit;font:inherit;cursor:pointer;box-shadow:none}
 .thread .msg .tag{grid-row:span 2;align-self:center;justify-self:start}.thread .msg time{grid-column:3;grid-row:1;white-space:nowrap;font-size:.85em;opacity:.65}.thread .msg b{grid-column:2;min-width:0}
@@ -116,7 +117,8 @@ const hosted = !!window.MAILER_PAGE; // set in the copy the mailer serves; false
 let server = hosted ? "" : localStorage.getItem("server") || "";
 // A Google Script of your own: the key travels in the request, as plain text so the browser sends it straight.
 const isScript = () => /^https:\/\/script\.google\.com\/.+\/exec$/.test(server);
-const logo = () => el("img", { class: "logo", alt: "", src: document.querySelector('link[rel="icon"]').href });
+// The mark is the h of "hmail"; its alt text keeps the name whole for screen readers.
+const wordmark = () => el("span", { class: "wordmark" }, el("img", { class: "logo", alt: "h", src: document.querySelector('link[rel="icon"]').href }), "mail");
 // Signed out anywhere means back to the start: nothing of yours stays on screen, and whoever asked stops there.
 async function api(path, body) {
   const out = await request(path, body);
@@ -262,7 +264,7 @@ function start(message) {
   make.hidden = true;
   // The button shows only while the pipe it needs is answering.
   fetch(PIPE.replace(/^ws/, "http") + "health").then((r) => { make.hidden = !r.ok; }).catch(() => {});
-  app.replaceChildren(el("header", {}, el("h1", {}, logo(), "hmail")), connectCard(), signIn, make);
+  app.replaceChildren(el("header", {}, el("h1", {}, wordmark())), connectCard(), signIn, make);
 }
 
 function claimStep(made) {
@@ -289,7 +291,7 @@ function readAddress() {
 function topbar() {
   const at = view === "message" ? "outbox" : view === "person" ? "contacts" : view;
   const tab = (to, name, label) => isScript() && to !== "contacts" ? "" : el("a", { href: "#" + to, "aria-current": at === to ? "page" : "false", onclick: (e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(to); } }, icon(name), el("span", {}, label));
-  return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, logo(), "hmail"),
+  return el("nav", { class: "top", "aria-label": "Main" }, el("strong", {}, wordmark()),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
     el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); view = "home"; load(); } }, "Sign out"));
