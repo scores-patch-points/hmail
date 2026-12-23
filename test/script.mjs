@@ -19,8 +19,9 @@ const threads = [
   { id: "t1", messages: [msg("m1", ME, "ann@agency.gov", "2026-11-01"), msg("m2", "Ann <ann@agency.gov>", ME, "2026-12-20")] },
   { id: "t2", messages: [msg("m3", "mailer-daemon@googlemail.com", ME, "2026-12-01", { raw: "Final-Recipient: rfc822; gone@agency.gov\r\nStatus: 5.1.1\r\n" })] },
   { id: "t3", messages: [msg("m4", "bob@agency.gov", ME, "2026-12-02", { "Auto-Submitted": "auto-replied" })] },
-].map((t) => ({ ...t, getId: () => t.id }));
-let searches = [], visitor = "";
+].map((t) => ({ ...t, getId: () => t.id, getMessages: () => t.messages, isUnread: () => false, moveToArchive: () => archived.push(t.id) }));
+let searches = [], visitor = "", archived = [];
+const replies = [];
 const g = {
   console: { log() {} },
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => (props[k] = String(v)), deleteProperty: (k) => delete props[k] }) },
@@ -34,6 +35,7 @@ const g = {
   GmailApp: {
     search(q, start, max) { searches.push(q); const email = q.match(/^from:(\S+)/)?.[1]; const hits = q.includes("after:") ? [] : email ? threads.filter((t) => t.messages.some((m) => (m.getFrom() + m.getTo()).includes(email))) : threads; return hits.slice(start, start + max); },
     getMessagesForThreads: (list) => list.map((t) => t.messages),
+    getThreadById: (id) => threads.find((t) => t.id === id),
     getMessageById: (id) => threads.flatMap((t) => t.messages).find((m) => m.getId() === id),
   },
   People: { People: { Connections: { list: () => ({ connections: [{ names: [{ displayName: "=Ann" }], emailAddresses: [{ value: "Ann@agency.gov" }] }] }) } } },
@@ -123,5 +125,18 @@ assert(g.doGet().html.includes("&key=" + props.KEY) && g.doGet().html.includes(e
   assert.equal(ask("sheet", { url: "https://example.com/x" }).error.length > 0, true);
   assert.equal(ask("settings", { off: ["Google Contacts", "<x>"], never: ["a.com"] }).ok, true);
   assert.deepEqual(ask("contacts").settings, { off: ["Google Contacts"], never: ["a.com"], sheets: [] });
+}
+// The inbox: who is waiting, and an answer goes to them.
+{
+  threads[0].messages[1].reply = (text) => replies.push(text);
+  const inbox = ask("inbox").threads;
+  assert.deepEqual(inbox.map((t) => [t.id, t.waiting]), [["t1", true], ["t2", true], ["t3", true]]);
+  assert.equal(inbox[0].email, "ann@agency.gov");
+  assert.equal(ask("thread?id=t1").messages[0].out, true);
+  assert.equal(ask("reply", { id: "t1", text: " " }).error, "Write something first.");
+  assert.equal(ask("reply", { id: "t1", text: "On our way." }).ok, true);
+  assert.deepEqual(replies, ["On our way."]);
+  assert.equal(ask("archive", { id: "t2" }).ok, true);
+  assert.deepEqual(archived, ["t2"]);
 }
 console.log("script tests passed");

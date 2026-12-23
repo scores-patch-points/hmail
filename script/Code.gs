@@ -60,6 +60,10 @@ function route_(name, query, body) {
   if (name === 'state') return state_();
   if (name === 'contacts') return changes_(contacts_(), body.have);
   if (name === 'person') return person_(String(query.email || '').toLowerCase(), Number(query.before) || 0);
+  if (name === 'inbox') return inbox_();
+  if (name === 'thread') return thread_(String(query.id || ''));
+  if (name === 'reply') return reply_(String(body.id || ''), String(body.text || ''), !!body.all);
+  if (name === 'archive') return archive_(String(body.id || ''));
   if (name === 'mail') return message_(String(query.uid || ''));
   if (name === 'history') { var synced = sync_(BUDGET); reread_(); return synced; }
   if (name === 'sheet') return sheet_(body);
@@ -263,6 +267,43 @@ function message_(id) {
   var m = GmailApp.getMessageById(id);
   if (!m) return { error: 'That message is gone.' };
   return { text: m.getPlainBody().slice(0, 40000), files: m.getAttachments({ includeInlineImages: false }).map(function (a) { return a.getName(); }) };
+}
+
+// ---- the inbox ----
+function inbox_() {
+  var me = me_(), threads = GmailApp.search('in:inbox', 0, 50), all = threads.length ? GmailApp.getMessagesForThreads(threads) : [];
+  return { threads: threads.map(function (t, i) {
+    var messages = all[i].filter(function (m) { return !m.isDraft(); });
+    if (!messages.length) return null;
+    var last = messages[messages.length - 1], mine = addresses_(last.getFrom()).indexOf(me) >= 0;
+    var who = mine ? last.getTo() : last.getFrom();
+    return { id: t.getId(), who: who, email: addresses_(who).filter(function (a) { return a !== me; })[0] || me, subject: last.getSubject() || '(no subject)', at: last.getDate().toISOString(),
+      snippet: last.getPlainBody().slice(0, 300).replace(/\s+/g, ' ').slice(0, 140), unread: t.isUnread(), waiting: !mine, count: messages.length };
+  }).filter(Boolean) };
+}
+function thread_(id) {
+  var t = GmailApp.getThreadById(id), me = me_();
+  if (!t) return { error: 'That conversation is gone.' };
+  return { id: id, messages: t.getMessages().filter(function (m) { return !m.isDraft(); }).slice(-30).map(function (m) {
+    return { from: m.getFrom(), to: m.getTo(), cc: m.getCc(), at: m.getDate().toISOString(), out: addresses_(m.getFrom()).indexOf(me) >= 0, subject: m.getSubject() || '(no subject)',
+      text: m.getPlainBody().slice(0, 20000), files: m.getAttachments({ includeInlineImages: false }).map(function (a) { return a.getName(); }) };
+  }) };
+}
+// The answer goes to whoever wrote last, never back to yourself.
+function reply_(id, text, all) {
+  if (!text.trim()) return { error: 'Write something first.' };
+  var t = GmailApp.getThreadById(id), me = me_();
+  if (!t) return { error: 'That conversation is gone.' };
+  var theirs = t.getMessages().filter(function (m) { return !m.isDraft() && addresses_(m.getFrom()).indexOf(me) < 0; });
+  if (!theirs.length) return { error: 'Nobody has written to you in this conversation yet.' };
+  theirs[theirs.length - 1][all ? 'replyAll' : 'reply'](text.slice(0, 20000));
+  return { ok: true };
+}
+function archive_(id) {
+  var t = GmailApp.getThreadById(id);
+  if (!t) return { error: 'That conversation is gone.' };
+  t.moveToArchive();
+  return { ok: true };
 }
 
 // ---- contacts in ----
