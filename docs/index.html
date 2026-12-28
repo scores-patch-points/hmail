@@ -139,6 +139,7 @@ const wordmark = () => el("span", { class: "wordmark" }, el("img", { class: "log
 async function api(path, body) {
   const out = await request(path, body);
   if (["import", "list", "block", "name"].includes(path)) fetched = 0;
+  if (out.ok && isScript()) DriveLog.record(path.split("?")[0], body);
   if (out.status !== 401 || path === "state" || path === "login") return out;
   app.replaceChildren();
   view = "home"; checked = false; opened = ""; note = ""; store = null; fetched = 0; localStorage.removeItem("copy");
@@ -196,7 +197,7 @@ function topbar() {
   return el("nav", { class: "top", "aria-label": "Main" }, el("button", { type: "button", class: "brand", "aria-label": "hmail home", onclick: () => go("home") }, wordmark()),
     tab("home", "house", "Home"), tab("new", "pencil-simple", "New"), tab("outbox", "tray", "Outbox"), tab("contacts", "address-book", "Contacts"), tab("brand", "signature", "Brand"),
     el("span", { class: "spacer" }), el("small", {}, sender),
-    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); localStorage.removeItem("letter"); localStorage.removeItem("accounts"); localStorage.removeItem("recovery"); localStorage.removeItem("recovery-at"); letter.rooms.clear(); letter.held = null; Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.next = 0; mailbox.more = false; mailbox.words = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
+    el("button", { type: "button", class: "plain", onclick: async () => { await api("logout", {}); localStorage.removeItem("token:" + server); localStorage.removeItem("copy"); localStorage.removeItem("letter"); localStorage.removeItem("accounts"); localStorage.removeItem("recovery"); localStorage.removeItem("drive-queue:" + server); localStorage.removeItem("google-client:" + server); localStorage.removeItem("google-wizard:" + server); localStorage.removeItem("recovery-at"); letter.rooms.clear(); letter.held = null; Kept.drop(server); people.clear(); mailbox.threads = null; mailbox.at = 0; mailbox.open = ""; mailbox.next = 0; mailbox.more = false; mailbox.words = ""; mailbox.read.clear(); mailbox.drafts.clear(); store = null; fetched = 0; view = "home"; load(); } }, "Sign out"));
 }
 function crumbs(...trail) {
   const items = [["Home", () => go("home")], ...trail];
@@ -393,6 +394,140 @@ function hyphaeCard() {
     el("div", { class: "row" }, code ? button("arrows-clockwise", "Send a copy now", send, "plain") : button("key", "Make my recovery code", async () => { localStorage.setItem("recovery", Hyphae.code()); profileView(); await hyphae(true).catch(() => {}); profileView(); }, "primary")),
     said);
 }
+// ---- drive log ----
+// Stage one of signing in with Google directly: every change made here is also written to a "hmail log" folder in your
+// own Drive. It only ever creates files. The script is still what reads and sends your mail.
+const DriveLog = (() => {
+  const SCOPE = "openid email https://www.googleapis.com/auth/drive.file", FOLDER = "application/vnd.google-apps.folder";
+  const CHANGES = ["block", "name", "list", "settings", "import", "profile", "draft", "send", "schedule", "cancel", "requeue", "marksent"];
+  const SECRET = ["code", "home", "key", "token", "password"];
+  let token = "", until = 0, client = null, folder = "", turn = Promise.resolve(), said = "", owner = "";
+  // Each hmail has its own client ID, typed in by its owner. None is built in, and none carries over to another.
+  const idSlot = () => "google-client:" + server;
+  const id = () => localStorage.getItem(idSlot()) || "";
+  const slot = () => "drive-queue:" + server;
+  const queue = () => { try { return JSON.parse(localStorage.getItem(slot()) || "[]"); } catch { return []; } };
+  const signedIn = () => !!token && owner === server && Date.now() < until;
+  const say = (words) => { said = words; const n = document.getElementById("drive-said"); if (n) n.textContent = words; };
+  const load = () => {
+    if (window.google?.accounts?.oauth2 || document.getElementById("gsi")) return;
+    const tag = document.createElement("script");
+    tag.id = "gsi"; tag.src = "https://accounts.google.com/gsi/client"; tag.async = true;
+    document.head.append(tag);
+  };
+  async function google_(url, options = {}) {
+    const r = await fetch(url, { ...options, headers: { ...options.headers, authorization: "Bearer " + token } });
+    if (r.status === 401) token = "";
+    if (!r.ok) throw new Error("Google answered " + r.status + ".");
+    return r.json();
+  }
+  async function create(name, type, parent, content) {
+    const edge = "hmail" + Date.now().toString(36), meta = { name, mimeType: type, ...(parent && { parents: [parent] }) };
+    const part = (kind, text) => "--" + edge + "\r\ncontent-type: " + kind + "\r\n\r\n" + text + "\r\n";
+    return google_("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST",
+      headers: { "content-type": "multipart/related; boundary=" + edge }, body: part("application/json; charset=UTF-8", JSON.stringify(meta)) + part(type, content) + "--" + edge + "--" });
+  }
+  async function home() {
+    if (folder) return folder;
+    const q = "name='hmail log' and mimeType='" + FOLDER + "' and trashed=false";
+    const found = await google_("https://www.googleapis.com/drive/v3/files?fields=files(id)&q=" + encodeURIComponent(q));
+    folder = found.files[0]?.id || (await google_("https://www.googleapis.com/drive/v3/files?fields=id", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "hmail log", mimeType: FOLDER }) })).id;
+    return folder;
+  }
+  const write = async (events) => create("events-" + String(Date.now()).padStart(15, "0") + "-" + crypto.randomUUID().slice(0, 8) + ".json", "application/json", await home(), JSON.stringify({ v: 1, events }));
+  // The first file says where things stood, so the changes after it can be read on their own.
+  async function start() {
+    const mark = "drive-started:" + server;
+    if (localStorage.getItem(mark) || !store) return;
+    const pick = (c) => ({ email: c.email, name: c.name, type: c.type, lists: c.lists, blocked: c.blocked, health: c.health });
+    await write([{ at: new Date().toISOString(), kind: "snapshot", never: store.s.never || [], blocked: store.s.blocked || [], contacts: store.d.contacts.map(pick) }]);
+    localStorage.setItem(mark, new Date().toISOString());
+  }
+  const flush = () => (turn = turn.then(async () => {
+    if (!signedIn()) return say(queue().length + " changes waiting. Sign in with Google to write them.");
+    await start();
+    const events = queue();
+    if (events.length) { await write(events); localStorage.setItem(slot(), JSON.stringify(queue().slice(events.length))); }
+    say("Log is up to date.");
+  }).catch((e) => say("Not written yet: " + e.message)));
+  function record(path, body) {
+    if (!id() || !CHANGES.includes(path)) return;
+    const kept = Object.fromEntries(Object.entries(body || {}).filter(([k]) => !SECRET.includes(k)));
+    try { localStorage.setItem(slot(), JSON.stringify([...queue(), { at: new Date().toISOString(), by: sender, kind: path, ...kept }])); }
+    catch { return say("This browser is too full to hold a change for the log."); }
+    flush();
+  }
+  function connect() {
+    if (!window.google?.accounts?.oauth2) { load(); return say("Google's sign-in is still loading. Press again in a moment."); }
+    client = window.google.accounts.oauth2.initTokenClient({ client_id: id(), scope: SCOPE, hint: sender,
+      error_callback: () => say("Sign-in was closed or blocked."),
+      callback: async (r) => {
+        if (!r.access_token) return say("Google did not sign you in.");
+        token = r.access_token; owner = server; until = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000;
+        try {
+          const who = await google_("https://www.googleapis.com/oauth2/v3/userinfo");
+          // The log belongs in the same account as the mail.
+          if (String(who.email).toLowerCase() !== sender.toLowerCase()) { token = ""; return say("That was " + who.email + ". Sign in as " + sender + "."); }
+        } catch (e) { token = ""; return say(e.message); }
+        folder = ""; say("Signed in. Writing…"); flush();
+      } });
+    client.requestAccessToken();
+  }
+  // Setting up takes a few pages of Google Cloud. Each step opens its page and asks for what the next one needs.
+  const CLIENT = /^[\w-]+\.apps\.googleusercontent\.com$/;
+  const wizardSlot = () => "google-wizard:" + server;
+  const progress = () => { try { return { step: 0, project: "", ...JSON.parse(localStorage.getItem(wizardSlot()) || "{}") }; } catch { return { step: 0, project: "" }; } };
+  const keep = (changes) => localStorage.setItem(wizardSlot(), JSON.stringify({ ...progress(), ...changes }));
+  const at = (path, project) => "https://console.cloud.google.com/" + path + (path.includes("?") ? "&" : "?") + (project ? "project=" + encodeURIComponent(project) + "&" : "") + "authuser=" + encodeURIComponent(sender);
+  const personal = () => /@(gmail|googlemail)\.com$/i.test(sender);
+  const STEPS = [
+    { title: "Make a project", page: () => at("projectcreate"), do: () => ["Sign in as " + sender + ".", "Give the project a name, for example hmail.", "Note the Project ID shown under the name, then press Create."],
+      ask: { key: "project", label: "Project ID", hint: "like hmail-123456", ok: /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, wrong: "A project ID is lower-case letters, numbers and hyphens." } },
+    { title: "Set up the consent screen", page: (project) => at("auth/overview/create", project), do: () => ["App name: hmail. Support email: " + sender + ".",
+      personal() ? "Audience: External. Afterwards, add " + sender + " as a test user on the Audience page." : "Audience: Internal, so only your organisation can sign in.",
+      "Contact email: " + sender + ".", "Read Google's data policy, tick the box if you agree, and press Create."] },
+    { title: "Turn on the APIs", page: (project) => at("apis/enableflow?apiid=gmail.googleapis.com,people.googleapis.com,drive.googleapis.com", project), do: () => ["Check the project is yours, press Next, then Enable."] },
+    { title: "Make the sign-in client", page: (project) => at("auth/clients/create", project), do: () => ["Application type: Web application.", "Under Authorised JavaScript origins, add the address below.", "Press Create, then copy the Client ID. You do not need the secret."],
+      copy: () => location.origin, ask: { key: "client", label: "Client ID", hint: "ends in .apps.googleusercontent.com", ok: CLIENT, wrong: "Paste the whole client ID." } },
+  ];
+  function card() {
+    const box = el("div", { class: "card" });
+    const status = () => el("p", { class: "mute", role: "status", id: "drive-said" }, (owner === server && said) || (signedIn() ? "Signed in." : "Not signed in."));
+    const head = () => [el("h2", {}, "Google sign-in and Drive log"),
+      el("p", { class: "mute" }, "Keeps an add-only record of your changes in a \"hmail log\" folder in your Drive. Your mail still goes through your script.")];
+    const ready = () => {
+      load();
+      box.replaceChildren(...head(), el("p", { class: "mute" }, "Client ID: " + id()),
+        el("div", { class: "row" }, button("key", "Sign in with Google", connect, "primary"), el("span", { class: "spacer" }),
+          button("arrows-clockwise", "Change client ID", () => { localStorage.removeItem(idSlot()); token = ""; said = ""; keep({ step: STEPS.length - 1 }); wizard(); }, "plain")), status());
+    };
+    const wizard = () => {
+      const now = progress(), n = Math.min(now.step, STEPS.length - 1), step = STEPS[n], wrong = el("p", { class: "mute", role: "alert" });
+      const input = step.ask ? el("input", { placeholder: step.ask.hint, "aria-label": step.ask.label, autocomplete: "off", spellcheck: "false" }) : null;
+      if (input && step.ask.key === "project") input.value = now.project;
+      const go_ = (to) => { keep({ step: to }); wizard(); };
+      const next = () => {
+        const typed = input?.value.trim();
+        if (input && !step.ask.ok.test(typed)) return (wrong.textContent = step.ask.wrong);
+        if (step.ask?.key === "client") { localStorage.setItem(idSlot(), typed); return ready(); }
+        if (input) keep({ [step.ask.key]: typed });
+        go_(n + 1);
+      };
+      box.replaceChildren(...head(), el("h3", {}, "Step " + (n + 1) + " of " + STEPS.length + " · " + step.title),
+        el("div", { class: "row" }, button("arrow-square-out", "Open this page", () => window.open(step.page(now.project), "_blank", "noopener"), "primary")),
+        el("ol", {}, ...step.do().map((line) => el("li", {}, line))),
+        step.copy ? el("div", { class: "row" }, el("code", {}, step.copy()), button("copy", "Copy", () => navigator.clipboard.writeText(step.copy()), "plain")) : "",
+        input ? el("label", {}, step.ask.label, input) : "", wrong,
+        el("div", { class: "row" }, n ? button("caret-left", "Back", () => go_(n - 1), "plain") : "", el("span", { class: "spacer" }),
+          button("check", n === STEPS.length - 1 ? "Finish" : "Done, next", next)),
+        n === 0 ? el("p", { class: "mute" }, el("button", { type: "button", class: "plain", onclick: () => go_(STEPS.length - 1) }, "I already have a project and just need the client ID step")) : "");
+    };
+    id() ? ready() : wizard();
+    return box;
+  }
+  return { record, card, flush };
+})();
+// ---- end of drive log ----
 function recoverScreen(message) {
   clearTimeout(timer);
   const box = el("input", { autocomplete: "off", spellcheck: "false", placeholder: "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", "aria-label": "Recovery code" });
@@ -1037,7 +1172,11 @@ async function ahead() {
 // Each Gmail account runs its own copy of the script; this browser holds each one's address and key.
 const extras = () => { try { return JSON.parse(localStorage.getItem("accounts") || "[]"); } catch { return []; } };
 const accounts = () => [{ server, key: localStorage.getItem("token:" + server), email: store?.s.sender }, ...extras()];
-const callAt = async (a, path, body) => (await fetch(a.server, { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key: a.key, path, body }), credentials: "omit" })).json();
+const callAt = async (a, path, body) => {
+  const out = await (await fetch(a.server, { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key: a.key, path, body }), credentials: "omit" })).json();
+  if (out.ok) DriveLog.record(path.split("?")[0], body);
+  return out;
+};
 // Shares a list out in proportion to what each account may still send today.
 function split(emails, rooms) {
   const parts = rooms.map(() => []), total = rooms.reduce((n, r) => n + r, 0);
@@ -1548,7 +1687,7 @@ function profileView() {
       el("h3", {}, "Signature"), sign,
       el("div", { class: "row" }, save), said,
       el("p", { class: "mute" }, "Signed in as " + store.s.sender + ". Your settings are also kept in one draft in your Gmail marked DO NOT DELETE.")),
-    accountsCard(), hyphaeCard());
+    accountsCard(), hyphaeCard(), isScript() ? DriveLog.card() : "");
 }
 function scriptHome(d) {
   const tile = (name, label, n, show) => el("button", { type: "button", class: "card tile", onclick: () => { Object.assign(filter, { words: "", org: "", type: "", health: "", waiting: false, list: "" }, show); view = "contacts"; load(); } }, el("span", {}, icon(name), " " + label), el("b", {}, n));
