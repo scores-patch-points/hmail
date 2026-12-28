@@ -434,7 +434,32 @@ const DriveLog = (() => {
     folder = found.files[0]?.id || (await google_("https://www.googleapis.com/drive/v3/files?fields=id", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "hmail log", mimeType: FOLDER }) })).id;
     return folder;
   }
-  const write = async (events) => create("events-" + String(Date.now()).padStart(15, "0") + "-" + crypto.randomUUID().slice(0, 8) + ".json", "application/json", await home(), JSON.stringify({ v: 1, events }));
+  // Everything written to Drive is encrypted here first. The key comes from a code only this hmail's owner has: Google never sees it.
+  // Written as Foldbase writes a recovery key: a mark, then eight groups of four from 32 symbols with no I, O, 0 or 1. 160 random bits.
+  const SYMBOLS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const keySlot = () => "drive-key:" + server;
+  const written = (t) => "HMRK-" + t.match(/.{4}/g).join("-");
+  /** the key in its one written form, or "" if the text is not one. Spaces, dashes and case do not matter. */
+  function asKey(typed) {
+    const clean = String(typed || "").toUpperCase().replace(/[\s-]/g, "");
+    return clean.length === 36 && clean.startsWith("HMRK") && [...clean.slice(4)].every((c) => SYMBOLS.includes(c)) ? written(clean.slice(4)) : "";
+  }
+  function code() {
+    let c = asKey(localStorage.getItem(keySlot()));
+    if (c) return c;
+    c = written([...crypto.getRandomValues(new Uint8Array(32))].map((b) => SYMBOLS[b & 31]).join(""));
+    localStorage.setItem(keySlot(), c);
+    // anything this browser wrote before had no encryption: say so, and write the starting snapshot again, encrypted
+    if (localStorage.getItem("drive-started:" + server)) { localStorage.setItem("drive-plain:" + server, "1"); localStorage.removeItem("drive-started:" + server); }
+    return c;
+  }
+  const base64 = (bytes) => { let out = ""; for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(out); };
+  async function lock(text) {
+    const enc = new TextEncoder(), raw = await crypto.subtle.digest("SHA-256", enc.encode("hmail-drive-log/key/1|" + code()));
+    const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]), iv = crypto.getRandomValues(new Uint8Array(12));
+    return JSON.stringify({ v: 2, iv: base64(iv), data: base64(new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(text)))) });
+  }
+  const write = async (events) => create("events-" + String(Date.now()).padStart(15, "0") + "-" + crypto.randomUUID().slice(0, 8) + ".json", "application/json", await home(), await lock(JSON.stringify({ events })));
   // The first file says where things stood, so the changes after it can be read on their own.
   async function start() {
     const mark = "drive-started:" + server;
@@ -445,6 +470,7 @@ const DriveLog = (() => {
   }
   const flush = () => (turn = turn.then(async () => {
     if (!signedIn()) return say(queue().length + " changes waiting. Sign in with Google to write them.");
+    code();
     await start();
     const events = queue();
     if (events.length) { await write(events); localStorage.setItem(slot(), JSON.stringify(queue().slice(events.length))); }
@@ -513,11 +539,28 @@ const DriveLog = (() => {
     { title: "Make the sign-in client", page: (project) => at("auth/clients/create", project), do: () => ["Application type: Web application.", "Use the name below, and under Authorised JavaScript origins add the website address below.", "Press Create, then copy the Client ID. You do not need the secret."],
       values: () => [["Name", "hmail web"], ["Website address", location.origin]], ask: { key: "client", label: "Client ID", hint: "ends in .apps.googleusercontent.com", ok: CLIENT, wrong: "Paste the whole client ID." } },
   ];
+  function codeBox(redraw) {
+    const mine = code(), other = el("input", { "aria-label": "Recovery key from another device", placeholder: "HMRK-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", autocomplete: "off", spellcheck: "false" });
+    const wrong = el("p", { class: "mute", role: "alert" });
+    const download = () => {
+      const a = el("a", { href: URL.createObjectURL(new Blob(["hmail recovery key for " + sender + "\n\nRECOVERY KEY: " + mine + "\n\nIt opens the encrypted \"hmail log\" in your Drive. Keep it somewhere safe, not in that Drive.\n"], { type: "text/plain" })), download: "hmail-recovery-key.txt" });
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    };
+    return el("div", {}, el("p", { class: "mute" }, "The log is encrypted with your recovery key. Without it the log cannot be read."),
+      el("div", { class: "row" }, el("code", { style: "overflow-wrap:anywhere" }, mine)),
+      el("div", { class: "row" }, button("copy", "Copy", () => navigator.clipboard.writeText(mine).catch(() => say("Select the key and copy it.")), "plain"), button("download-simple", "Download", download, "plain")),
+      localStorage.getItem("drive-plain:" + server) ? el("p", { class: "mute", role: "alert" }, "Files written to the \"hmail log\" folder before today are not encrypted. Delete them in Drive.") : "",
+      el("details", {}, el("summary", {}, "Use a recovery key from another device"), other, wrong, el("div", { class: "row" }, button("check", "Use this key", () => {
+        const typed = asKey(other.value);
+        if (!typed) return (wrong.textContent = "That does not look like a recovery key. It starts with HMRK.");
+        localStorage.setItem(keySlot(), typed); redraw();
+      }))));
+  }
   function card() {
     const box = el("div", { class: "card" });
     const status = () => el("p", { class: "mute", role: "status", id: "drive-said" }, (owner === server && said) || (signedIn() ? "Signed in." : "Not signed in."));
     const head = () => [el("h2", {}, "Google sign-in and Drive log"),
-      el("p", { class: "mute" }, "Keeps an add-only record of your changes in a \"hmail log\" folder in your Drive. Your mail still goes through your script.")];
+      el("p", { class: "mute" }, "Keeps an add-only, encrypted record of your changes in a \"hmail log\" folder in your Drive. Your mail still goes through your script.")];
     const ready = () => {
       load();
       const found = el("div", {});
@@ -532,7 +575,7 @@ const DriveLog = (() => {
       });
       box.replaceChildren(...head(), el("p", { class: "mute" }, "Client ID: " + id()),
         el("div", { class: "row" }, button("key", "Sign in with Google", () => connect(), "primary"), button("check", "Check it works", check), el("span", { class: "spacer" }),
-          button("arrows-clockwise", "Change client ID", () => { localStorage.removeItem(idSlot()); token = ""; said = ""; keep({ step: STEPS.length - 1 }); wizard(); }, "plain")), status(), found);
+          button("arrows-clockwise", "Change client ID", () => { localStorage.removeItem(idSlot()); token = ""; said = ""; keep({ step: STEPS.length - 1 }); wizard(); }, "plain")), status(), found, codeBox(ready));
     };
     const wizard = () => {
       const now = progress(), n = Math.min(now.step, STEPS.length - 1), step = STEPS[n], wrong = el("p", { class: "mute", role: "alert" });
