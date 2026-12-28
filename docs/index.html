@@ -457,10 +457,10 @@ const DriveLog = (() => {
     catch { return say("This browser is too full to hold a change for the log."); }
     flush();
   }
-  function connect() {
+  function connect(scope = SCOPE, then) {
     if (!window.google?.accounts?.oauth2) { load(); return say("Google's sign-in is still loading. Press again in a moment."); }
-    client = window.google.accounts.oauth2.initTokenClient({ client_id: id(), scope: SCOPE, hint: sender,
-      error_callback: () => say("Sign-in was closed or blocked."),
+    client = window.google.accounts.oauth2.initTokenClient({ client_id: id(), scope, hint: sender,
+      error_callback: () => say("Sign-in was closed or blocked. If Google showed an error, check the client ID and the website address on it."),
       callback: async (r) => {
         if (!r.access_token) return say("Google did not sign you in.");
         token = r.access_token; owner = server; until = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000;
@@ -470,6 +470,7 @@ const DriveLog = (() => {
           if (String(who.email).toLowerCase() !== sender.toLowerCase()) { token = ""; return say("That was " + who.email + ". Sign in as " + sender + "."); }
         } catch (e) { token = ""; return say(e.message); }
         folder = ""; say("Signed in. Writing…"); flush();
+        then?.();
       } });
     client.requestAccessToken();
   }
@@ -480,15 +481,37 @@ const DriveLog = (() => {
   const keep = (changes) => localStorage.setItem(wizardSlot(), JSON.stringify({ ...progress(), ...changes }));
   const at = (path, project) => "https://console.cloud.google.com/" + path + (path.includes("?") ? "&" : "?") + (project ? "project=" + encodeURIComponent(project) + "&" : "") + "authuser=" + encodeURIComponent(sender);
   const personal = () => /@(gmail|googlemail)\.com$/i.test(sender);
+  const APIS = "gcloud services enable gmail.googleapis.com people.googleapis.com drive.googleapis.com forms.googleapis.com --project=";
+  // Labels is the narrowest Gmail permission there is to try the service with: no mail is read.
+  const CHECK = SCOPE + " profile https://www.googleapis.com/auth/gmail.labels";
+  const SERVICES = [["Gmail", "https://gmail.googleapis.com/gmail/v1/users/me/labels"], ["Contacts", "https://people.googleapis.com/v1/people/me?personFields=names"],
+    ["Drive", "https://www.googleapis.com/drive/v3/about?fields=user"], ["Forms", "https://forms.googleapis.com/v1/forms/hmail-check"]];
+  async function try_(url) {
+    const r = await fetch(url, { headers: { authorization: "Bearer " + token } });
+    // There is no form by that name, so "not found" is Forms answering.
+    if (r.ok || (r.status === 404 && url.includes("forms.googleapis.com"))) return "";
+    const why = await r.text().catch(() => "");
+    if (/SERVICE_DISABLED|has not been used|is disabled/.test(why)) return "off";
+    if (/SCOPE_INSUFFICIENT|insufficient authentication/i.test(why)) return "refused";
+    return "Google answered " + r.status + ".";
+  }
+  const copying = (words) => navigator.clipboard.writeText(words).catch(() => say("Could not copy. Select the text and copy it yourself."));
+  const shellPage = () => "https://shell.cloud.google.com/?show=terminal&authuser=" + encodeURIComponent(sender);
+  // Both from one press: the copy is started first, while this page still has the focus.
+  const shellWith = (command) => { copying(command); window.open(shellPage(), "_blank", "noopener"); };
   const STEPS = [
-    { title: "Make a project", page: () => at("projectcreate"), do: () => ["Sign in as " + sender + ".", "Give the project a name, for example hmail.", "Note the Project ID shown under the name, then press Create."],
-      ask: { key: "project", label: "Project ID", hint: "like hmail-123456", ok: /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, wrong: "A project ID is lower-case letters, numbers and hyphens." } },
-    { title: "Set up the consent screen", page: (project) => at("auth/overview/create", project), do: () => ["App name: hmail. Support email: " + sender + ".",
+    // One pasted command makes the project (or keeps yours) and turns the APIs on. Only you can run it, in your own Cloud Shell.
+    { title: "Make the project and turn on the APIs",
+      do: () => ["Press the button below. It copies the command and opens Cloud Shell.", "Check Cloud Shell is signed in as " + sender + ", then paste and press Enter. If Google asks you to authorise or accept its terms, read them first.",
+        "When it finishes without an error, come back and press Done. Already have a project? Put its ID in the box first."],
+      copy: (project) => "(gcloud projects describe " + project + " >/dev/null 2>&1 || gcloud projects create " + project + " --name=hmail) && " + APIS + project,
+      ask: { key: "project", label: "Project ID", hint: "like hmail-123456", ok: /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, wrong: "A project ID is 6 to 30 lower-case letters, numbers and hyphens, starting with a letter." } },
+    { title: "Set up the consent screen", page: (project) => at("auth/overview/create", project), values: () => [["App name", "hmail"], ["Support and contact email", sender]],
+      do: () => ["Use the values below for the app name and both email boxes.",
       personal() ? "Audience: External. Afterwards, add " + sender + " as a test user on the Audience page." : "Audience: Internal, so only your organisation can sign in.",
-      "Contact email: " + sender + ".", "Read Google's data policy, tick the box if you agree, and press Create."] },
-    { title: "Turn on the APIs", page: (project) => at("apis/enableflow?apiid=gmail.googleapis.com,people.googleapis.com,drive.googleapis.com", project), do: () => ["Check the project is yours, press Next, then Enable."] },
-    { title: "Make the sign-in client", page: (project) => at("auth/clients/create", project), do: () => ["Application type: Web application.", "Under Authorised JavaScript origins, add the address below.", "Press Create, then copy the Client ID. You do not need the secret."],
-      copy: () => location.origin, ask: { key: "client", label: "Client ID", hint: "ends in .apps.googleusercontent.com", ok: CLIENT, wrong: "Paste the whole client ID." } },
+      "Read Google's data policy, tick the box if you agree, and press Create."] },
+    { title: "Make the sign-in client", page: (project) => at("auth/clients/create", project), do: () => ["Application type: Web application.", "Use the name below, and under Authorised JavaScript origins add the website address below.", "Press Create, then copy the Client ID. You do not need the secret."],
+      values: () => [["Name", "hmail web"], ["Website address", location.origin]], ask: { key: "client", label: "Client ID", hint: "ends in .apps.googleusercontent.com", ok: CLIENT, wrong: "Paste the whole client ID." } },
   ];
   function card() {
     const box = el("div", { class: "card" });
@@ -497,14 +520,33 @@ const DriveLog = (() => {
       el("p", { class: "mute" }, "Keeps an add-only record of your changes in a \"hmail log\" folder in your Drive. Your mail still goes through your script.")];
     const ready = () => {
       load();
+      const found = el("div", {});
+      const check = () => connect(CHECK, async () => {
+        found.replaceChildren(el("p", { class: "mute" }, "Checking…"));
+        const results = await Promise.all(SERVICES.map(async ([name, url]) => [name, await try_(url).catch(() => "No answer from Google.")]));
+        const fix = APIS + id().split("-")[0];
+        const words = { "": "working", off: "not turned on", refused: "not allowed. Check again and tick every box." };
+        found.replaceChildren(el("p", {}, "✓ Signed in as " + sender), ...results.map(([name, why]) => el("p", {}, (why ? "✗ " : "✓ ") + name + ": " + (words[why] ?? why))),
+          results.some(([, why]) => why === "off") ? el("div", {}, el("p", { class: "mute" }, "Run this in Cloud Shell, wait a minute, then check again."), el("code", { style: "overflow-wrap:anywhere" }, fix),
+            el("div", { class: "row" }, button("arrow-square-out", "Copy command and open Cloud Shell", () => shellWith(fix), "primary"))) : "");
+      });
       box.replaceChildren(...head(), el("p", { class: "mute" }, "Client ID: " + id()),
-        el("div", { class: "row" }, button("key", "Sign in with Google", connect, "primary"), el("span", { class: "spacer" }),
-          button("arrows-clockwise", "Change client ID", () => { localStorage.removeItem(idSlot()); token = ""; said = ""; keep({ step: STEPS.length - 1 }); wizard(); }, "plain")), status());
+        el("div", { class: "row" }, button("key", "Sign in with Google", () => connect(), "primary"), button("check", "Check it works", check), el("span", { class: "spacer" }),
+          button("arrows-clockwise", "Change client ID", () => { localStorage.removeItem(idSlot()); token = ""; said = ""; keep({ step: STEPS.length - 1 }); wizard(); }, "plain")), status(), found);
     };
     const wizard = () => {
       const now = progress(), n = Math.min(now.step, STEPS.length - 1), step = STEPS[n], wrong = el("p", { class: "mute", role: "alert" });
       const input = step.ask ? el("input", { placeholder: step.ask.hint, "aria-label": step.ask.label, autocomplete: "off", spellcheck: "false" }) : null;
-      if (input && step.ask.key === "project") input.value = now.project;
+      // A project ID has to be unused by anyone, so a random one is offered.
+      if (input && step.ask.key === "project") {
+        // The suggestion is not taken as the project until its step is done, so skipping ahead leaves none chosen.
+        if (!now.project && !now.suggested) keep({ suggested: (now.suggested = "hmail-" + String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0")) });
+        input.value = now.project || now.suggested;
+      }
+      // Nothing but a well-formed ID goes into a command that will be run.
+      const value = () => { const typed = input?.value.trim() || ""; return step.copy && step.ask.ok.test(typed) ? step.copy(typed) : ""; };
+      const shown = step.copy ? el("code", { style: "overflow-wrap:anywhere" }, value()) : null;
+      if (shown) input?.addEventListener("input", () => { shown.textContent = value() || "Enter a project ID to get the command."; });
       const go_ = (to) => { keep({ step: to }); wizard(); };
       const next = () => {
         const typed = input?.value.trim();
@@ -514,13 +556,17 @@ const DriveLog = (() => {
         go_(n + 1);
       };
       box.replaceChildren(...head(), el("h3", {}, "Step " + (n + 1) + " of " + STEPS.length + " · " + step.title),
-        el("div", { class: "row" }, button("arrow-square-out", "Open this page", () => window.open(step.page(now.project), "_blank", "noopener"), "primary")),
+        step.page ? el("div", { class: "row" }, button("arrow-square-out", "Open this page", () => window.open(step.page(now.project), "_blank", "noopener"), "primary")) : "",
         el("ol", {}, ...step.do().map((line) => el("li", {}, line))),
-        step.copy ? el("div", { class: "row" }, el("code", {}, step.copy()), button("copy", "Copy", () => navigator.clipboard.writeText(step.copy()), "plain")) : "",
-        input ? el("label", {}, step.ask.label, input) : "", wrong,
+        step.ask?.key === "project" ? el("label", {}, step.ask.label, input) : "",
+        shown ? el("div", { class: "row" }, shown) : "",
+        shown ? el("div", { class: "row" }, button("arrow-square-out", "Copy command and open Cloud Shell", () => (value() ? shellWith(value()) : (wrong.textContent = step.ask.wrong)), "primary"),
+          button("copy", "Copy only", () => value() && copying(value()), "plain")) : "",
+        ...(step.values?.() || []).map(([name, v]) => el("div", { class: "row" }, el("span", { class: "mute" }, name), el("code", { style: "overflow-wrap:anywhere" }, v), button("copy", "Copy", () => copying(v), "plain"))),
+        input && step.ask.key !== "project" ? el("label", {}, step.ask.label, input) : "", wrong,
         el("div", { class: "row" }, n ? button("caret-left", "Back", () => go_(n - 1), "plain") : "", el("span", { class: "spacer" }),
           button("check", n === STEPS.length - 1 ? "Finish" : "Done, next", next)),
-        n === 0 ? el("p", { class: "mute" }, el("button", { type: "button", class: "plain", onclick: () => go_(STEPS.length - 1) }, "I already have a project and just need the client ID step")) : "");
+        status(), n === 0 ? el("p", { class: "mute" }, el("button", { type: "button", class: "plain", onclick: () => go_(STEPS.length - 1) }, "I already have a project and just need the client ID step")) : "");
     };
     id() ? ready() : wizard();
     return box;
