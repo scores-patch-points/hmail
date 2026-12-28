@@ -556,7 +556,7 @@ async function person() {
     isScript() ? el("div", { class: "row" }, el("a", { class: "btn" + (d.waiting ? " primary" : ""), href: "https://mail.google.com/mail/?authuser=" + encodeURIComponent(store?.s.sender || "") + "#search/from%3A" + encodeURIComponent(who), target: "_blank", rel: "noreferrer" }, icon("arrow-bend-up-left"), "Reply in Gmail"), guessed ? el("span", { class: "mute" }, "Name guessed from the address.") : "", button("pencil-simple", guessed || !known(c) ? "Add their name" : "Change name", async () => {
       const typed = prompt("Their name", known(c) || guessed || "");
       if (typed && typed.trim()) { const r = await api("name", { email: who, name: typed.trim() }); if (r.ok) { if (isScript()) { const row = store?.d.contacts.find((x) => x.email === who); if (row) row.name = typed.trim(); } load(); } else alert(r.error); }
-    }, "plain")) : "",
+    }, "plain"), c.blocked ? el("span", { class: "tag stop" }, "Do not email") : button("prohibit", "Do not email", async () => { const r = await stopEmailing(who); if (!r.ok) return alert(r.error); const row = store?.d.contacts.find((x) => x.email === who); if (row) row.blocked = true; lens.from = null; person(); }, "plain")) : "",
     el("p", { class: "row mute" }, who, d.state ? el("span", { class: "tag", title: d.why }, d.state) : "", c.type ? el("span", { class: "tag type" }, c.type) : "",
       ...(c.lists || "").split("\n").filter((l) => l && l !== "All").map((l) => el("span", { class: "tag" }, l))),
     el("div", { class: "row figures" }, ...[["Last heard from", shortDay(d.heard) || "Never"], ["Conversations", String(d.talks || 0)], ["Next move", d.waiting ? "Yours" : d.heard ? "Nothing waiting" : "-"]]
@@ -603,6 +603,17 @@ const listsOf = (contacts) => {
 
 // The lists the app keeps itself; anything else is a list someone made.
 const BUILT_IN = ["All", "Clients", "Active clients", "Marketing", "Unconfirmed", "Bouncy"];
+// Whether the do-not-email card is open and what it last said. Kept here so a redraw loses neither.
+let stopper = { open: false, said: "" };
+async function stopEmailing(emails) {
+  const before = (store?.s.never || []).length;
+  const r = await api("block", { emails });
+  if (!r.ok) return (stopper = { open: true, said: r.error });
+  const n = r.never && isScript() ? r.never.length - before : -1;
+  if (r.never && store) store.s.never = r.never;
+  stopper = { open: true, said: n < 0 ? "Added to Do not email." : n ? "Added " + n + " to Do not email." : "Nothing new: already on the list, or not an address or name." };
+  return r;
+}
 function contacts(d, s) {
   const lists = listsOf(d.contacts);
   if (filter.list && !lists.has(filter.list)) filter.list = "";
@@ -652,6 +663,7 @@ function contacts(d, s) {
       el("span", { class: "spacer" }), which, name,
       filter.list ? button("minus-circle", "Remove from " + filter.list, () => change(filter.list, [...picked], true)) : "",
       isScript() ? "" : button("paper-plane-tilt", "Email them", () => email([...picked].join(", "), []), "primary"),
+      button("prohibit", "Do not email", async () => { const r = await stopEmailing([...picked].join("\n")); if (r.ok) picked.clear(); load(); }),
       button("x", "Clear", () => { picked.clear(); show(); }));
   };
   const person = (c) => {
@@ -706,26 +718,31 @@ function contacts(d, s) {
     el("div", { class: "row" }, button("arrows-clockwise", "Copy contacts now", () => pull()), button("plugs", "Disconnect", async () => { await api("highlevel", { disconnect: true }); load(); }, "plain"))] : [
     el("p", { class: "mute" }, "In HighLevel, open Settings, Private Integrations, create one that may read contacts, and paste its token and your location ID here."),
     el("div", { class: "row" }, token, place, button("plugs-connected", "Connect", () => pull({ token: token.value, location: place.value })))]));
-  const block = el("textarea", { rows: "3", placeholder: "Jane Doe\nsomeone@example.com\n@example.org" });
+  const block = el("textarea", { rows: "5", placeholder: "One per line:\njane@example.com\nJane Doe\n@example.org", "aria-label": "Who not to email" });
+  const stopCount = new Set([...s.blocked, ...(s.never || [])]).size;
+  const stopCard = el("div", { class: "card", id: "never" }, el("h2", {}, icon("prohibit"), " Do not email"),
+    el("p", { class: "mute" }, "Paste addresses, names or an @domain, then press Add. Nobody who matches is added, put on a list or written to."), block,
+    el("div", { class: "row" }, button("plus", "Add to Do not email", async () => { if (!block.value.trim()) return block.focus(); await stopEmailing(block.value); load(); }, "primary"),
+      el("span", { role: "status" }, stopper.said), el("span", { class: "spacer" }),
+      s.sheet ? el("a", { class: "btn", href: s.sheet, target: "_blank", rel: "noreferrer" }, icon("table"), "Open sheet") : null),
+    el("details", { class: "quiet" }, el("summary", {}, "See who is on the list (" + stopCount + ")"),
+      ...(s.never || []).map((e) => el("div", { class: "row" }, el("span", {}, e), el("span", { class: "spacer" }), button("x", "Remove", async () => { await api("block", { emails: e, remove: true }); stopper.said = "Removed " + e + "."; load(); }, "plain"))),
+      ...s.blocked.filter((e) => !(s.never || []).includes(e)).slice(0, 200).map((e) => el("div", { class: "row" }, el("span", {}, e), el("small", { class: "mute" }, "unsubscribed"))),
+      s.blocked.length ? el("div", {}, el("p", { class: "mute" }, "An unsubscribed person comes back only by sending you an email with the subject \"resubscribe\". Their unsubscribe page has a button that writes it."),
+        button("arrows-clockwise", "Check for resubscribe emails", async () => { await api("recheck", {}); load(); })) : ""));
+  stopCard.hidden = !stopper.open;
   page([["Contacts"]],
     el("header", {}, el("h1", {}, icon("address-book"), "Contacts"), button("user-plus", "Add people", () => { adding.hidden = !adding.hidden; }),
-      button("prohibit", "Do not email (" + new Set([...s.blocked, ...(s.never || [])]).size + ")", () => { const n = document.getElementById("never"); n.open = true; n.scrollIntoView({ behavior: "smooth", block: "start" }); }, "plain")),
+      button("prohibit", "Do not email (" + stopCount + ")", () => { stopper = { open: !stopper.open, said: "" }; stopCard.hidden = !stopper.open; if (stopper.open) block.focus(); })),
     note ? el("div", { class: "card note", role: "status" }, note) : "",
     adding,
+    stopCard,
     el("div", { class: "split" }, side, el("div", {}, main,
       el("div", { class: "row sync" }, el("span", { class: "mute" }, d.googleError || (d.google ? "Google Contacts checked " + new Date(d.google).toLocaleString() : "Google Contacts is checked each time the app opens.")),
         button("arrows-clockwise", "Check now", async () => added(await api("google", {})), "plain")),
       el("div", { class: "row sync" }, el("span", { class: "mute" }, d.historyError ? "Mail history: " + d.historyError : d.history ? "Mail history read " + new Date(d.history.at).toLocaleString() + (d.history.more ? ", still working back through it." : ".") : "Mail history is read when you open the app, and sorts people for you."),
         button("clock-counter-clockwise", "Read now", async () => { const r = await api("history", { now: true }); say(r.ok ? (r.more ? "Read a portion. More to go." : "Mail history is up to date.") : r.error); }, "plain")),
-      isScript() ? sellerDomains() : "",
-      el("details", { class: "quiet", id: "never" }, el("summary", {}, icon("prohibit"), " Do not email (" + new Set([...s.blocked, ...(s.never || [])]).size + ")"),
-        ...(s.never || []).map((e) => el("div", { class: "row" }, el("span", {}, e), el("span", { class: "spacer" }), button("x", "Remove", async () => { await api("block", { emails: e, remove: true }); load(); }, "plain"))),
-        ...s.blocked.filter((e) => !(s.never || []).includes(e)).slice(0, 200).map((e) => el("div", { class: "row" }, el("span", {}, e), el("small", { class: "mute" }, "unsubscribed"))),
-        s.blocked.length ? el("div", {}, el("p", { class: "mute" }, "An unsubscribed person comes back only by sending you an email with the subject \"resubscribe\". Their unsubscribe page has a button that writes it."),
-          button("arrows-clockwise", "Check for resubscribe emails", async () => { await api("recheck", {}); load(); }, "primary")) : "",
-        el("p", { class: "mute" }, "One per line: an address, a name, or @a-domain. Nobody who matches is added, put on a list or written to. People who unsubscribe show up here too."), block,
-        el("div", { class: "row" }, button("plus", "Add", async () => { await api("block", { emails: block.value }); load(); }), el("span", { class: "spacer" }),
-          s.sheet ? el("a", { class: "btn", href: s.sheet, target: "_blank", rel: "noreferrer" }, icon("table"), "Open sheet") : null)))));
+      isScript() ? sellerDomains() : "")));
   main.replaceChildren(el("div", { class: "row tools-row" }, search, sort), bar, results);
   note = "";
   show();
@@ -897,7 +914,7 @@ function compose(s) {
       el("p", { class: "mute" }, "You get a draft first. Nothing goes to anyone else until you confirm it."),
       el("div", { class: "row" }, button("paper-plane-tilt", "Email me the draft", send, "primary")), out);
   page([["New campaign"]], el("header", {}, el("h1", {}, icon("pencil-simple"), "New campaign")), columns(left, right));
-  api("contacts").then((d) => { lists = listsOf(d.contacts || []); dead = new Set((d.contacts || []).filter((c) => c.health === "Bouncy").map((c) => c.email.toLowerCase())); lists.delete("Bouncy"); drawChips(); refresh(); });
+  api("contacts").then((d) => { lists = listsOf(d.contacts || []); dead = new Set((d.contacts || []).filter((c) => c.health === "Bouncy" || (c.lists || "").split("\n").includes("Bouncy")).map((c) => c.email.toLowerCase())); lists.delete("Bouncy"); drawChips(); refresh(); });
   refresh();
 }
 
@@ -1058,7 +1075,8 @@ const inList = (c, l) => (c.lists || "").split("\n").includes(l);
 const tierOf = (c) => (c.waiting ? 0 : inList(c, "Active clients") ? 1 : c.type === "Client" ? 2 : 3);
 const TIERS = ["Waiting on a reply from you", "Active clients, heard from lately", "Other clients", "Everyone else"];
 const prioritised = (people) => people.map((c) => [c, tierOf(c), activation(c)]).sort((a, b) => a[1] - b[1] || b[2] - a[2] || a[0].email.localeCompare(b[0].email)).map(([c]) => c);
-const audience = () => prioritised(seen().contacts.filter((c) => !c.blocked && c.type !== "Marketing" && inList(c, letter.list)));
+const bouncy = (c) => c.health === "Bouncy" || inList(c, "Bouncy");
+const audience = () => prioritised(seen().contacts.filter((c) => !c.blocked && !bouncy(c) && c.type !== "Marketing" && inList(c, letter.list)));
 const recipients = () => (letter.test.trim() ? [letter.test.trim().toLowerCase()] : audience().map((c) => c.email));
 const reason = (c) => [c.waiting ? "waiting on you" : "", c.talks ? c.talks + (c.talks === 1 ? " conversation" : " conversations") : "never written back", c.heard ? "last heard " + shortDay(c.heard) : ""].filter(Boolean).join(" · ");
 // The batch size is worked out for you: each account's daily limit, less fifty kept for your ordinary mail.
@@ -1120,6 +1138,7 @@ function writeView() {
   const field = (key, attrs) => { const n = el("input", attrs); n.value = letter[key]; n.addEventListener("input", () => { letter[key] = n.value; changed(); }); return n; };
   const which = el("select", { "aria-label": "List" }, ...lists.map(([l, m]) => el("option", { value: l }, l + " (" + m.length + ")")));
   which.value = letter.list; which.addEventListener("change", () => { letter.list = which.value; changed(); writeView(); });
+  const leftOut = seen().contacts.filter((c) => !c.blocked && bouncy(c) && c.type !== "Marketing" && (inList(c, letter.list) || (letter.list === "Clients" && c.type === "Client"))).length;
   const testBox = el("input", { type: "text", inputmode: "email", autocomplete: "off", "data-1p-ignore": "", "data-lpignore": "true", placeholder: "Address to test with" });
   testBox.value = letter.test; testBox.addEventListener("change", () => { letter.test = testBox.value; changed(); writeView(); });
   const people = letter.test.trim() ? [] : audience(), to = recipients(), using = chosen(), parts = split(to, using.map((a) => letter.rooms.get(a.server)?.room || 0));
@@ -1204,7 +1223,7 @@ function writeView() {
     el("div", { class: "compose" },
       el("div", {},
         el("div", { class: "card" }, el("h2", {}, "1 · Write"), el("label", {}, "From name", field("fromName", { placeholder: "Your name or business" })), el("label", {}, "Subject", field("subject", {})), richEditor(changed)),
-        el("div", { class: "card" }, el("h2", {}, "2 · Who gets it, and when"), el("label", {}, "To", which), el("label", {}, "Or only a test, to one address", testBox), order, el("h3", {}, "Batches"), batchTable,
+        el("div", { class: "card" }, el("h2", {}, "2 · Who gets it, and when"), el("label", {}, "To", which), leftOut ? el("p", { class: "mute" }, leftOut + (leftOut === 1 ? " bouncy address is" : " bouncy addresses are") + " left out.") : "", el("label", {}, "Or only a test, to one address", testBox), order, el("h3", {}, "Batches"), batchTable,
           el("label", { class: "switch" }, tracked, el("span", {}, "Track opens"), el("small", { class: "mute" }, "sends each person their own copy")),
           el("h3", {}, "Send from"), ...accounts().map(accountRow), button("plus", "Add another Gmail account", () => go("profile"), "plain")),
         el("div", { class: "card" }, el("h2", {}, "3 · Email yourself a preview"), el("p", {}, "It goes to your own inbox only, looking as it will, with a PIN on top."), el("div", { class: "row" }, hold), said),
